@@ -1407,7 +1407,7 @@ function textoRotas(x) {
 }
 function filaVenta(x) {
   const ls = Calc.lineasDe(x), ps = Calc.productosDe(x);
-  const partes = ls.map(l => l.cant + ' ' + l.nombre).concat(ps.map(p => p.nombre + ' ×' + p.cant));
+  const partes = ls.map(l => l.cant + ' × ' + l.nombre).concat(ps.map(p => p.cant + ' × ' + p.nombre));
   const quien = 'Registró ' + (x.creadoPor || '?') + ' ' + horaDe(x.creadoEn) +
     (x.editadoPor ? (x.estado === 'anulado' ? ', anuló ' : ', editó ') + x.editadoPor + ' ' + horaDe(x.editadoEn) : '');
   return `<article class="g g-fila ${x.estado === 'anulado' ? 'anulado' : ''}" data-key="v-${x.id}" data-act="edit" data-v="${x.id}">
@@ -1638,6 +1638,7 @@ function vistaCaja() {
 
   <section class="card cierre ${cerrado ? 'cerrada' : ''}" data-key="cierre">
     ${cerrado ? `<div class="c-estado"><span class="cerrado-ic">${ICON.lock}</span><div><b>Caja cerrada</b><small>La cerró ${esc(S.cierre.cerradoPor)} a las ${esc(horaDe(S.cierre.cerradoEn))}.</small></div></div>
+      ${+S.cierre.cambiosTardios ? `<p class="ayuda alerta" data-key="tardios">Después del cierre llegaron ${plural(+S.cierre.cambiosTardios, 'registro hecho', 'registros hechos')} sin señal antes de cerrar. Los totales, el cuadre y el archivo del día ya los incluyen.</p>` : ''}
       ${linkArchivo('btn')}
       ${!DEMO && !(S.cierre.archivo) ? '<p class="ayuda" data-key="arch-pend">El archivo del día aparece aquí cuando el cierre llega a la planilla.</p>' : ''}
       ${S.cierre.archivo && !/^https?:/.test(S.cierre.archivo) ? `<p class="ayuda alerta" data-key="arch-err">${esc(S.cierre.archivo)}</p>` : ''}
