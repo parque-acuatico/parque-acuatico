@@ -1595,13 +1595,14 @@ function vistaCaja() {
   const contado = cerrado ? (S.cierre.efectivoContado === '' || S.cierre.efectivoContado == null ? null : +S.cierre.efectivoContado) : enteroDe(S.cform.efectivo);
   const maquina = cerrado ? (S.cierre.debitoMaquina === '' || S.cierre.debitoMaquina == null ? null : +S.cierre.debitoMaquina) : enteroDe(S.cform.debito);
 
-  return `<section class="total-dia" data-key="total">
+  // El total del día solo lo ve un administrador
+  return `${esAdmin() ? `<section class="total-dia" data-key="total">
     <small>Total del día · ${esc(S.sede)}</small>
     <b class="t-num">${cnt(R.recaudado)}</b>
     ${R.devol ? `<small class="t-nota">Ya descontadas devoluciones por ${fmt(R.devol)}</small>` : ''}
     <div class="split" role="img" aria-label="Cómo se pagó">${suma ? medios.filter(m => R.porMedio[m] > 0).map(m => `<span style="flex-grow:${R.porMedio[m]};background:${COLOR_MEDIO[m] || '#90a4ae'}"></span>`).join('') : '<span class="vacia"></span>'}</div>
     <ul class="leyenda">${medios.map(m => `<li data-key="l-${esc(m)}"><i style="background:${COLOR_MEDIO[m] || '#90a4ae'}"></i><span>${esc(m)}</span><b>${cnt(R.porMedio[m] || 0)}</b></li>`).join('')}</ul>
-  </section>
+  </section>` : ''}
 
   <section class="card" data-key="vendido">
     <h2 class="card-h">Lo vendido</h2>
