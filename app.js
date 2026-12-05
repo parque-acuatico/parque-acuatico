@@ -833,7 +833,7 @@ function textoResumen() {
   L.push('Efectivo que debe haber en caja: ' + fmt(R.efectivoEsperado));
   if (S.cierre && S.cierre.efectivoContado !== '' && S.cierre.efectivoContado != null && diaCerrado())
     L.push('Efectivo contado: ' + fmt(S.cierre.efectivoContado) + ' (diferencia ' + fmt(S.cierre.difEfectivo) + ')');
-  // El detalle por persona solo va en el resumen de un administrador: una cajera comparte los totales de su lugar.
+  // El detalle por persona solo va en el resumen de un administrador: un trabajador comparte los totales de su lugar.
   const ps = esAdmin() ? Object.keys(R.porPersona).filter(n => R.porPersona[n].ventas > 0) : [];
   if (ps.length) { L.push(''); ps.forEach(n => L.push(n + ': ' + R.porPersona[n].ventas + ' ventas, ' + fmt(R.porPersona[n].monto) + ' (efectivo ' + fmt(R.porPersona[n].efectivo) + ', débito ' + fmt(R.porPersona[n].debito) + ')')); }
   const pul = Object.keys(R.porColor).map(c => c + ' ' + R.porColor[c].cant + (st['pulsera:' + c] && st['pulsera:' + c].queda != null ? ' (quedan ' + st['pulsera:' + c].queda + ')' : ''));
@@ -1335,7 +1335,7 @@ function vistaVender() {
   const ents = c.entradas;
   const sinPrecio = ents.some(e => !e.gratis && !(e.precio > 0));
 
-  // Pulseras a entregar: lo que la cajera tiene que pasar, en grande
+  // Pulseras a entregar: lo que hay que pasarle al cliente, en grande
   const porColor = {};
   lineas.forEach(l => { if (!porColor[l.color]) porColor[l.color] = { cant: 0, sale: '' }; porColor[l.color].cant += l.cant; if (l.minutos) porColor[l.color].sale = sumarMin(entrada, l.minutos); });
   const cruzan = hayRot ? rotativosQueCruzan(entrada, S.registros, S.editId).filter(t => t.entrada !== entrada) : [];
@@ -1355,6 +1355,7 @@ function vistaVender() {
   ${lineas.length ? `<section class="entrega" data-key="entrega">
     <p class="entrega-t">Entrega ${plural(nPul, 'pulsera', 'pulseras')}</p>
     <div class="entrega-pul">${Object.keys(porColor).map(col => `<div class="ep" data-key="ep-${esc(col)}" style="--c:${colorHex(col)}"><i></i><b>${porColor[col].cant}</b><span>${esc(col)}${porColor[col].sale ? `<small>salen ${porColor[col].sale}</small>` : ''}</span></div>`).join('')}</div>
+    ${hayRot && !DEMO && (S.syncState === 'offline' || !navigator.onLine) ? '<p class="aviso-dia" data-key="sin-senal-color">Sin señal: este teléfono no ve lo que se vende en el otro. Antes de entregar, confirma el color con la otra persona que está vendiendo.</p>' : ''}
     <button type="button" class="link" data-act="ver-mas" data-v="hora">${f.abrir === 'hora' ? 'Listo' : conTiempo.length ? 'Cambiar hora o color' : 'Cambiar color'}</button>
     ${f.abrir === 'hora' ? `<div class="ajuste" data-key="aj-hora">
       ${conTiempo.length ? `<p class="sub-t">Entran a las</p>
@@ -2192,8 +2193,8 @@ document.addEventListener('keydown', e => {
   if (e.key === 'Enter' && e.target.dataset && e.target.dataset.cfg === 'colorNuevo') ACT['rot-agregar']();
   if (e.key === 'Enter' && e.target.dataset && e.target.dataset.ifield) guardarMovimiento();
 });
-window.addEventListener('online', sync);
-window.addEventListener('offline', () => { if (!DEMO) { S.syncState = 'offline'; renderHeader(); } });
+window.addEventListener('online', () => { sync(); if (S.user && S.tab === 'vender') renderTab(); });
+window.addEventListener('offline', () => { if (!DEMO) { S.syncState = 'offline'; renderHeader(); if (S.user && S.tab === 'vender') renderTab(); } });
 document.addEventListener('visibilitychange', () => {
   if (document.hidden || !S.user) return;
   revisarAlertas(); renderTab(); pantallaEncendida(); sync();

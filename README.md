@@ -12,7 +12,7 @@ App para el celular que reemplaza la planilla de caja en papel, para los tres lu
 - **En el agua**: cada turno con su cuenta regresiva, los que están por entrar y la lista de ventas del día con quién la registró o editó. Tocando una venta se corrige, se registra una devolución o se anula.
 - **Alerta de término**: cuando se acaba el tiempo, suena, vibra y aparece "Llama a los de pulsera X". Se repite cada 9 s hasta tocar "Listo" (máximo 3 min). Mientras hay grupos en el agua la pantalla queda encendida.
 - **Inventario**: stock de productos y de pulseras por color. Las ventas se descuentan solas; se anota el stock al abrir, lo que llega y los conteos (si no cuadra, se corrige y queda la diferencia). Lo que queda pasa al día siguiente.
-- **Caja y cuadre**: total por medio de pago, lo vendido, pulseras entregadas por color (y cuántas quedan), gastos y neto. Al cerrar se ingresa el **efectivo contado** y el **total de la máquina de débito**, y la app muestra si cuadra, sobra o falta. La división entre socios la hace la cajera con el total.
+- **Caja y cuadre**: total por medio de pago, lo vendido, pulseras entregadas por color (y cuántas quedan), gastos y neto. Al cerrar se ingresa el **efectivo contado** y el **total de la máquina de débito**, y la app muestra si cuadra, sobra o falta. La división entre socios la hace quien está en caja con el total.
 - **Quién registró qué**: en Caja, en el archivo del día y en Reportes se ve por persona cuántas ventas hizo, cuánto cobró en efectivo y débito, sus gastos, devoluciones, ediciones y anulaciones. En "En el agua" se pueden filtrar las ventas por persona.
 - **Ajustes (todo desde la app)**: tocando tu nombre arriba. Cualquier usuario cambia su PIN y cierra sesión ahí. Los administradores además manejan usuarios (agregar, cambiar PIN, rol, lugar, quitar acceso), entradas y juegos (precio, tiempo, color de pulsera, en qué lugares), productos, lugares, los colores que rotan y los medios de pago. No hace falta abrir la planilla.
 - **Cerrar caja**: el día queda bloqueado y se guarda una planilla del día en Drive (`Cajas diarias – Parque Acuático / <lugar> / <mes>`). Solo un `admin` puede reabrirla.
@@ -60,7 +60,7 @@ Dónde vive cada cosa:
 4. Prueba: pega esa URL en el navegador. Debe aparecer `{"ok":true,"msg":"API Parque Acuático funcionando"}`.
 
 **Compartir**
-- No compartas la planilla con las cajeras: todo se maneja desde la app. Si un socio quiere mirarla, compártela como **Lector**.
+- No compartas la planilla con los trabajadores: todo se maneja desde la app. Si un socio quiere mirarla, compártela como **Lector**.
 - Guarda la contraseña del correo del negocio donde los socios también puedan encontrarla, y agrega un teléfono de recuperación de uno de ellos.
 
 ### Parte B: GitHub, organización desde tu cuenta
@@ -87,7 +87,7 @@ Dónde vive cada cosa:
 
 ## La planilla (base de datos)
 
-Todo se administra desde la app (Ajustes). La planilla es solo el lugar donde se guardan los datos: **no la compartas con las cajeras**. Al ejecutar `setup`, todas las pestañas quedan protegidas para que solo la cuenta del negocio pueda editarlas a mano; la app sigue escribiendo igual.
+Todo se administra desde la app (Ajustes). La planilla es solo el lugar donde se guardan los datos: **no la compartas con los trabajadores**. Al ejecutar `setup`, todas las pestañas quedan protegidas para que solo la cuenta del negocio pueda editarlas a mano; la app sigue escribiendo igual.
 
 Pestañas: `Registros` (ventas), `Gastos`, `Inventario`, `Cierres` (una fila por día y lugar, con el cuadre y el enlace al archivo), `Historial` (cada acción, quién la hizo y qué cambió, incluidos los ajustes), y las de configuración que maneja la app: `Usuarios`, `Sedes`, `Entradas`, `Productos` y `Config`.
 
