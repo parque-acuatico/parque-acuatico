@@ -16,7 +16,8 @@ const SEDES_DEF = ['Licán Ray', 'Pucón', 'Villarrica'];
 const USUARIOS_PRUEBA = [
   { nombre: 'Usuario 1', rol: 'admin', sede: '' },
   { nombre: 'Usuario 2', rol: 'cajero', sede: 'Licán Ray' },
-  { nombre: 'Usuario 3', rol: 'cajero', sede: 'Pucón' }
+  { nombre: 'Usuario 3', rol: 'cajero', sede: 'Pucón' },
+  { nombre: 'Usuario 4', rol: 'control', sede: 'Licán Ray' }
 ];
 const COLORES_MEDIA_DEF = ['Verde', 'Azul', 'Roja', 'Amarilla', 'Naranja', 'Morada', 'Rosada', 'Blanca'];
 // Igual que la pestaña Entradas de la planilla (precios por defecto).
@@ -243,6 +244,9 @@ const S = {
   wl: null, wlPidiendo: false
 };
 function esAdmin() { return !!S.user && String(S.user.rol || '').toLowerCase() === 'admin'; }
+// Control: solo mira En el agua de su lugar (no vende, no ve montos)
+function esControl() { return !!S.user && String(S.user.rol || '').toLowerCase() === 'control'; }
+function rolDe(r) { r = String(r || '').toLowerCase(); return r === 'admin' || r === 'control' ? r : 'cajero'; }
 function sedeInicial() {
   if (S.user && S.user.sede && !esAdmin()) return S.user.sede;
   const guardada = LS.get('pa_sede', null);
@@ -914,7 +918,7 @@ function sembrarPrueba(soloEscena) {
     S.config = cfg;   // los colores de ½ hora se calculan con la configuración del lugar
     const E = id => cfg.entradas.find(e => e.id === id);
     const P = id => cfg.productos.find(p => p.id === id);
-    const usuarios = USUARIOS_PRUEBA.filter(u => !u.sede || mismaSede(u.sede, sede)).map(u => u.nombre);
+    const usuarios = USUARIOS_PRUEBA.filter(u => u.rol !== 'control' && (!u.sede || mismaSede(u.sede, sede))).map(u => u.nombre);
     const escala = si === 0 ? 1 : 0.6;
     let n = 0, num = 0;
     const venta = (fecha, minuto, o) => {
@@ -1047,7 +1051,7 @@ async function login() {
   LS.set('pa_sede', S.sede);
   S.fecha = hoy();
   cargarConfig(); loadDay();
-  S.venta = nuevaVenta(); S.tab = 'vender'; S.rep = nuevoReporte(); S.adm = nuevoAdm();
+  S.venta = nuevaVenta(); S.tab = esControl() ? 'grupos' : 'vender'; S.rep = nuevoReporte(); S.adm = nuevoAdm();
   const app = $('#app'); app.innerHTML = '';
   render(); sync(); revisarAlertas();
 }
@@ -1083,6 +1087,7 @@ const ICON = {
 const COLOR_MEDIO = { 'Efectivo': '#ffc93c', 'Débito': '#0aa2c0', 'Transferencia': '#6d5dfc' };
 
 function tabsVisibles() {
+  if (esControl()) return [['grupos', 'En el agua', '<path d="M2 15c2 0 2-2 4.5-2S9 15 11.5 15 14 13 16.5 13 19 15 22 15"/><path d="M2 19c2 0 2-2 4.5-2S9 19 11.5 19 14 17 16.5 17 19 19 22 19"/><circle cx="12" cy="7" r="3"/>']];
   const t = [
     ['vender', 'Vender', '<circle cx="9" cy="20" r="1.4"/><circle cx="18" cy="20" r="1.4"/><path d="M3 4h2.2l2.4 11h11.2l2-8H6.3"/>'],
     ['grupos', 'En el agua', '<path d="M2 15c2 0 2-2 4.5-2S9 15 11.5 15 14 13 16.5 13 19 15 22 15"/><path d="M2 19c2 0 2-2 4.5-2S9 19 11.5 19 14 17 16.5 17 19 19 22 19"/><circle cx="12" cy="7" r="3"/>'],
@@ -1113,6 +1118,7 @@ function renderTab() {
   if (!S.rep) S.rep = nuevoReporte();
   if (!S.adm) S.adm = nuevoAdm();
   if (S.tab === 'reportes' && !esAdmin()) S.tab = 'vender';
+  if (esControl() && S.tab !== 'grupos' && S.tab !== 'ajustes') S.tab = 'grupos';
   const vista = S.tab === 'vender' ? vistaVender() : S.tab === 'grupos' ? vistaGrupos() : S.tab === 'inventario' ? vistaInventario()
     : S.tab === 'caja' ? vistaCaja() : S.tab === 'ajustes' ? vistaAjustes() : vistaReportes();
   const html = (S.tab === 'reportes' || S.tab === 'ajustes' ? '' : bannerServidor() + bannerCerrado()) + vista;
@@ -1167,7 +1173,7 @@ function vistaLogin() {
     </div>
     <div class="login-form">
       ${PRUEBA ? `<p class="info"><b>Versión de prueba.</b> Trae tres lugares con días inventados: anteayer y ayer cerrados, y hoy con grupos en el agua. Nada de esto llega a la caja real.<br><br>
-        <b>Usuario 1</b> es administrador: ve los tres lugares y los reportes. <b>Usuario 2</b> trabaja en Licán Ray y <b>Usuario 3</b> en Pucón: solo ven su lugar.</p>`
+        <b>Usuario 1</b> es administrador: ve los tres lugares y los reportes. <b>Usuario 2</b> trabaja en Licán Ray y <b>Usuario 3</b> en Pucón: solo ven su lugar. <b>Usuario 4</b> es de control en Licán Ray: solo ve quién está en el agua.</p>`
         : DEMO ? '<p class="info">Modo de prueba: lo que registres queda solo en este teléfono.</p>' : ''}
       ${DEMO ? `<label class="lbl" for="lu">¿Quién eres?</label>
       <select id="lu" class="inp"><option value="">Elige tu nombre</option>${ops}</select>`
@@ -1445,16 +1451,17 @@ function vistaGrupos() {
   const R = Calc.resumen(S.registros, S.gastos, S.config);
   const ventas = S.registros.slice().sort((a, b) => minutosDe(b.entrada) - minutosDe(a.entrada));
   const esHoy = S.fecha === hoy();
-  const probar = PRUEBA && esHoy && !diaCerrado() ? `<section class="prueba-pie" data-key="probar-alerta">
+  const ctrl = esControl();
+  const probar = PRUEBA && esHoy && !diaCerrado() && !ctrl ? `<section class="prueba-pie" data-key="probar-alerta">
       <p><b>¿Quieres ver la alerta?</b> Crea un grupo que termina en 1 minuto. Deja la app abierta y con volumen.</p>
       <button class="btn coral" data-act="probar-alerta">Probar la alerta</button>
     </section>` : '';
   if (!ventas.length) {
     return `${probar}<section class="vacio-card" data-key="vacio">
       <div class="vacio-ic">${iconoOla(48)}</div>
-      <h2>Todavía no hay ventas</h2>
+      <h2>${ctrl ? 'Todavía no hay grupos' : 'Todavía no hay ventas'}</h2>
       <p>Las ventas de ${esc(S.sede)} del ${esc(fechaLarga(S.fecha).toLowerCase())} aparecen aquí, con el tiempo que le queda a cada pulsera.</p>
-      ${diaCerrado() ? '' : '<button class="btn coral" data-act="tab" data-v="vender">Hacer la primera venta</button>'}
+      ${diaCerrado() || ctrl ? '' : '<button class="btn coral" data-act="tab" data-v="vender">Hacer la primera venta</button>'}
     </section>`;
   }
   const turnos = turnosDe(S.registros);
@@ -1470,14 +1477,14 @@ function vistaGrupos() {
   const filtro = personas.length > 1 ? `<div class="chips filtro-p" data-key="filtro-p"><button type="button" class="chip ${!fp ? 'on' : ''}" data-act="fpersona" data-v="">Todas</button>${personas.map(n => `<button type="button" class="chip ${fp === n ? 'on' : ''}" data-act="fpersona" data-v="${esc(n)}">${esc(n)}</button>`).join('')}</div>` : '';
   return `${probar}<section class="cifras" data-key="cifras">
       ${esHoy ? `<div class="c-agua"><b>${cnt(enAgua, 'n')}</b><small>${enAgua === 1 ? 'persona' : 'personas'} en el agua</small></div>` : ''}
-      <div><b>${cnt(R.ventas, 'n')}</b><small>${R.ventas === 1 ? 'venta' : 'ventas'} · ${plural(R.pulseras, 'pulsera', 'pulseras')}</small></div>
-      <div><b>${cnt(R.recaudado)}</b><small>recaudado</small></div>
+      ${ctrl ? `<div><b>${cnt(prox.reduce((s, t) => s + t.cant, 0), 'n')}</b><small>por entrar</small></div>` : `<div><b>${cnt(R.ventas, 'n')}</b><small>${R.ventas === 1 ? 'venta' : 'ventas'} · ${plural(R.pulseras, 'pulsera', 'pulseras')}</small></div>
+      <div><b>${cnt(R.recaudado)}</b><small>recaudado</small></div>`}
     </section>
     ${bloque('En el agua', agua.length, agua.map(tarjetaTurno).join(''), 'b-agua')}
     ${bloque('Por entrar', prox.length, prox.map(tarjetaTurno).join(''), 'b-prox')}
-    ${personas.length > 1 ? `<section class="bloque" data-key="b-filtro"><h2 class="bloque-h">Ver ventas de</h2>${filtro}</section>` : ''}
+    ${ctrl ? (esHoy ? '' : '<p class="muted" data-key="ctrl-otro">Aquí se ven los grupos de hoy.</p>') : `${personas.length > 1 ? `<section class="bloque" data-key="b-filtro"><h2 class="bloque-h">Ver ventas de</h2>${filtro}</section>` : ''}
     ${bloque(fp ? 'Ventas de ' + esc(fp) : 'Ventas del día', vivas.length, vivas.map(filaVenta).join(''), 'b-ventas')}
-    ${bloque('Anuladas', anuladas.length, anuladas.map(filaVenta).join(''), 'b-anul')}`;
+    ${bloque('Anuladas', anuladas.length, anuladas.map(filaVenta).join(''), 'b-anul')}`}`;
 }
 
 /* ---------- Inventario ---------- */
@@ -1764,9 +1771,9 @@ function guardarAdminLocal(tipo, it, original) {
     if (!nombre) throw new Error('Escribe el nombre');
     const orig = original ? d.usuarios.find(u => u.nombre === original) : null;
     if (d.usuarios.some(u => sinTildes(u.nombre) === sinTildes(nombre) && u !== orig)) throw new Error('Ya existe un usuario con ese nombre');
-    const rol = it.rol === 'admin' ? 'admin' : 'cajero', activo = it.activo !== false;
+    const rol = rolDe(it.rol), activo = it.activo !== false;
     const sede = rol === 'admin' ? '' : (sedes.find(x => mismaSede(x, it.sede)) || '');
-    if (rol === 'cajero' && !sede) throw new Error('Elige el lugar donde trabaja');
+    if (rol !== 'admin' && !sede) throw new Error('Elige el lugar donde trabaja');
     if (orig && orig.nombre === S.user.nombre && (!activo || rol !== 'admin')) throw new Error('No puedes quitarte el rol de administrador ni desactivarte a ti mismo');
     if (!d.usuarios.filter(u => u !== orig && u.activo && u.rol === 'admin').length && !(rol === 'admin' && activo)) throw new Error('Tiene que quedar al menos un administrador activo');
     if (it.pin) { const min = rol === 'admin' ? 6 : 4; if (!new RegExp('^\\d{' + min + ',8}$').test(it.pin)) throw new Error('El PIN debe tener entre ' + min + ' y 8 números'); }
@@ -1906,9 +1913,9 @@ function formAdmin() {
     cuerpo = `${campo('nombre', 'Nombre', 'autocapitalize="words" maxlength="40"')}
       ${campo('pin', (nuevo ? 'PIN' : 'PIN nuevo') + (it.rol === 'admin' ? ' (6 a 8 números)' : ' (4 a 8 números)') + (nuevo ? '' : ' <span class="muted">(vacío = no cambia)</span>'), 'inputmode="numeric" maxlength="8" type="password"')}
       <p class="sub-t">Rol</p>
-      ${chips('rol', [['cajero', 'Trabajador'], ['admin', 'Administrador']], it.rol, 'aset')}
-      <p class="ayuda">${it.rol === 'admin' ? 'Ve los tres lugares, los reportes y estos ajustes, y puede reabrir cajas.' : 'Solo ve y registra en su lugar.'}</p>
-      ${it.rol === 'cajero' ? `<p class="sub-t">Lugar donde trabaja</p>${chips('sede', sedes.map(x => [x, esc(x)]), it.sede, 'aset')}` : ''}
+      ${chips('rol', [['cajero', 'Trabajador'], ['control', 'Control'], ['admin', 'Administrador']], it.rol, 'aset')}
+      <p class="ayuda">${it.rol === 'admin' ? 'Ve los tres lugares, los reportes y estos ajustes, y puede reabrir cajas.' : it.rol === 'control' ? 'Solo ve En el agua de su lugar: quién está, con qué color y cuándo sale. No vende ni ve montos.' : 'Solo ve y registra en su lugar.'}</p>
+      ${it.rol !== 'admin' ? `<p class="sub-t">Lugar donde trabaja</p>${chips('sede', sedes.map(x => [x, esc(x)]), it.sede, 'aset')}` : ''}
       ${nuevo ? '' : toggle('activo', it.activo, 'aset', 'Puede entrar', 'Sin acceso')}`;
   } else if (e.tipo === 'sede') {
     titulo = nuevo ? 'Nuevo lugar' : esc(e.original);
@@ -1980,7 +1987,7 @@ function vistaAjustes() {
     <h2 class="card-h">Usuarios</h2>
     <p class="ayuda">Cada persona entra con su nombre y PIN. A quien ya no trabaje, quítale el acceso (su nombre queda en las ventas que hizo).</p>
     ${d.usuarios.map(u => filaAdm('usuario', u.nombre, esc(u.nombre) + (u.nombre === S.user.nombre ? ' <span class="muted">(tú)</span>' : ''),
-      (u.rol === 'admin' ? 'Administrador · todos los lugares' : 'Trabajador · ' + esc(u.sede || 'sin lugar')) + (u.activo ? '' : ' · <em>sin acceso</em>'),
+      (u.rol === 'admin' ? 'Administrador · todos los lugares' : (u.rol === 'control' ? 'Control · ' : 'Trabajador · ') + esc(u.sede || 'sin lugar')) + (u.activo ? '' : ' · <em>sin acceso</em>'),
       `<span class="avatar sm">${inicial(u.nombre)}</span>`, !u.activo)).join('')}
     ${botonNuevo('usuario', 'Agregar usuario')}
   </section>
@@ -2100,7 +2107,7 @@ const ACT = {
   guardar: guardarVenta,
   cancelar() { irA('grupos', () => { S.editId = null; S.venta = nuevaVenta(); }); },
   edit(v) {
-    if (bloqueado()) return;
+    if (esControl() || bloqueado()) return;
     const r = S.registros.find(x => x.id === v); if (!r) return;
     irA('vender', () => { S.editId = v; S.venta = ventaDesde(r); });
   },

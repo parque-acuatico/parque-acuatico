@@ -303,6 +303,8 @@ function resolverSede(user, pedida, sedes) {
   if (user.admin) return sedes.filter(s => mismaSede(s, pedida))[0] || sedes[0];
   return sedeUsuario(user, sedes);
 }
+// admin: todos los lugares · cajero (Trabajador): vende en su lugar · control: solo mira En el agua de su lugar
+function rolValido(r) { r = String(r || '').trim().toLowerCase(); return r === 'admin' || r === 'control' ? r : 'cajero'; }
 function puedeSede(user, sede, sedes) { return user.admin || mismaSede(sedeUsuario(user, sedes), sede); }
 
 /* ---------------- configuración ---------------- */
@@ -376,6 +378,7 @@ function aplicarOps(ops, user, sedes) {
       if (cache.get('op_' + op.opId)) { hechos.push(op.opId); return; } // ya aplicada (reintento)
       const d = op.data;
       const s = d.sede ? (sedes.filter(x => mismaSede(x, d.sede))[0] || '') : resolverSede(user, null, sedes);
+      if (user.rol === 'control') return rechazar(op, 'Un usuario de control no puede registrar cambios');
       if (!s) return rechazar(op, 'Lugar desconocido');
       if (!puedeSede(user, s, sedes)) return rechazar(op, 'Sin permiso para ese lugar');
       d.sede = s;
@@ -556,7 +559,7 @@ function datosAdmin() {
   return {
     admin: {
       usuarios: leer('Usuarios').filter(u => String(u.nombre).trim()).map(u => ({
-        nombre: String(u.nombre).trim(), rol: String(u.rol || 'cajero').trim().toLowerCase() === 'admin' ? 'admin' : 'cajero',
+        nombre: String(u.nombre).trim(), rol: rolValido(u.rol),
         sede: String(u.sede || '').trim(), activo: activoDe(u.activo), tienePin: String(u.pin || '').trim() !== ''
       })),
       sedes,
@@ -616,10 +619,10 @@ function guardarAdmin(user, tipo, it, original) {
       const orig = original ? usuarios.filter(u => String(u.nombre).trim() === String(original).trim())[0] : null;
       if (original && !orig) throw new Error('No se encontró ese usuario');
       if (usuarios.some(u => sinTildes(u.nombre) === sinTildes(nombre) && u !== orig)) throw new Error('Ya existe un usuario con ese nombre');
-      const rol = it.rol === 'admin' ? 'admin' : 'cajero';
+      const rol = rolValido(it.rol);
       const activo = it.activo !== false;
       const sede = rol === 'admin' ? '' : (todasSedes.filter(s => mismaSede(s, it.sede))[0] || '');
-      if (rol === 'cajero' && !sede) throw new Error('Elige el lugar donde trabaja');
+      if (rol !== 'admin' && !sede) throw new Error('Elige el lugar donde trabaja');
       const esYo = orig && String(orig.nombre).trim() === user.nombre;
       if (esYo && (!activo || rol !== 'admin')) throw new Error('No puedes quitarte el rol de administrador ni desactivarte a ti mismo');
       const quedanAdmins = usuarios.filter(u => u !== orig && activoDe(u.activo) && String(u.rol).trim().toLowerCase() === 'admin').length + (rol === 'admin' && activo ? 1 : 0);
