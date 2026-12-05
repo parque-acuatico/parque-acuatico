@@ -212,7 +212,8 @@ function normalizarConfig(c, sede) {
   out.entradas = out.entradas.map(normalizarEntrada);
   out.productos = out.productos.map(p => ({ id: String(p.id), nombre: String(p.nombre || p.id), precio: +p.precio || 0, aviso_bajo: +p.aviso_bajo || 0 }));
   out.socios_cantidad = +out.socios_cantidad || 0;
-  const pul = out.colores_media.slice();
+  // Los colores que rotan solo cuentan donde se vende algo con color rotativo (un lugar solo de juegos no los usa)
+  const pul = !out.entradas.length || out.entradas.some(e => e.rot) ? out.colores_media.slice() : [];
   out.entradas.forEach(e => { if (e.color && pul.indexOf(e.color) < 0) pul.push(e.color); });
   out.pulseras = pul;
   return out;

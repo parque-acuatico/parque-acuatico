@@ -338,7 +338,8 @@ function leerConfig(sede, sedes) {
   const lista = k => String(c[k] || '').split(',').map(s => s.trim()).filter(String);
   const entradas = leerEntradas(sede, false);
   const colores = lista('colores_media').length ? lista('colores_media') : COLORES_MEDIA.split(',');
-  const pulseras = colores.slice();
+  // Los colores que rotan solo cuentan donde se vende algo con color rotativo (un lugar solo de juegos no los usa)
+  const pulseras = !entradas.length || entradas.some(e => e.rot) ? colores.slice() : [];
   entradas.forEach(e => { if (e.color && pulseras.indexOf(e.color) < 0) pulseras.push(e.color); });
   return {
     sede, sedes: sedes || leerSedes(),
