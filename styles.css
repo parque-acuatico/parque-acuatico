@@ -368,6 +368,26 @@ main { max-width: 720px; margin: 0 auto; padding: 8px 16px 16px; }
 .al-grupo b { display: block; font-family: var(--display); font-size: 20px; }
 .al-grupo span { color: var(--muted); font-size: 14px; }
 
+/* confirmación antes de anotar o anular */
+#confirma { position: fixed; inset: 0; z-index: 35; display: flex; align-items: flex-end; justify-content: center; background: rgba(6, 20, 26, 0); transition: background-color .3s; }
+#confirma[hidden] { display: none; }
+#confirma.show { background: rgba(6, 20, 26, .55); }
+#confirma.show .al-hoja { transform: none; }
+.cf-hoja h2 { font-size: 22px; margin: 0 0 12px; }
+.cf-total b { display: block; font-family: var(--display); font-size: 36px; line-height: 1.1; }
+.cf-total small { color: var(--muted); font-size: 15px; }
+.cf-lista { list-style: none; margin: 14px 0 0; padding: 0; text-align: left; background: var(--bg); border-radius: 16px; }
+.cf-lista li { display: flex; align-items: center; gap: 10px; padding: 11px 14px; border-top: 1px solid var(--line, rgba(0,0,0,.06)); font-size: 16px; }
+.cf-lista li:first-child { border-top: 0; }
+.cf-lista li i { width: 14px; height: 14px; border-radius: 50%; flex: none; box-shadow: 0 0 0 1px rgba(0, 0, 0, .15); }
+.cf-lista li span { flex: 1; }
+.cf-lista li small { display: block; color: var(--muted); font-size: 13px; }
+.cf-nota { margin: 12px 2px 0; color: var(--muted); font-size: 15px; text-align: left; }
+.cf-nota b { color: var(--ink); }
+.cf-btns { display: grid; grid-template-columns: 1fr 1.4fr; gap: 10px; margin-top: 18px; }
+.cf-btns .btn { margin: 0; min-height: 54px; font-size: 17px; }
+.btn.peligro { background: var(--err); color: #fff; border-color: var(--err); }
+
 /* ---------- movimiento ---------- */
 @keyframes entra { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
 .entra { animation: entra .24s ease-out both; }

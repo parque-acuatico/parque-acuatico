@@ -636,8 +636,40 @@ function bloqueado() {
   return true;
 }
 
-function guardarVenta() {
-  if (bloqueado()) return;
+/* Hoja de confirmación (reemplaza los avisos del navegador en lo importante). Devuelve true si confirman. */
+function hojaConfirmar(o) {
+  return new Promise(res => {
+    const el = $('#confirma');
+    if (!el) return res(confirm(o.titulo));
+    el.innerHTML = `<div class="al-hoja cf-hoja" role="dialog" aria-modal="true" aria-labelledby="cf-t">
+      <h2 id="cf-t">${o.titulo}</h2>${o.cuerpo || ''}
+      <div class="cf-btns"><button type="button" class="btn" data-cf="no">${o.no || 'Volver'}</button><button type="button" class="btn ${o.peligro ? 'peligro' : 'coral'}" data-cf="si">${o.si}</button></div>
+    </div>`;
+    el.hidden = false; S.confirmando = true;
+    requestAnimationFrame(() => el.classList.add('show'));
+    const tecla = e => { if (e.key === 'Escape') fin(false); };
+    const fin = v => {
+      document.removeEventListener('keydown', tecla); el.onclick = null; S.confirmando = false;
+      el.classList.remove('show'); setTimeout(() => { if (!el.classList.contains('show')) { el.hidden = true; el.innerHTML = ''; } }, REDUCE ? 0 : 300);
+      res(v);
+    };
+    document.addEventListener('keydown', tecla);
+    el.onclick = e => { const b = e.target.closest('[data-cf]'); if (b) fin(b.dataset.cf === 'si'); else if (e.target === el) fin(false); };
+    setTimeout(() => { const b = el.querySelector('[data-cf=si]'); if (b) b.focus(); }, 60);
+  });
+}
+function cfFila(izq, der, color) {
+  return `<li>${color ? `<i style="background:${colorHex(color)}"></i>` : ''}<span>${izq}</span>${der != null ? `<b>${der}</b>` : ''}</li>`;
+}
+function detalleVenta(rec, extra) {
+  const ls = Calc.lineasDe(rec).map(l => cfFila(l.cant + ' × ' + esc(l.nombre) + (l.color ? ` <small>pulsera ${esc(l.color)}</small>` : ''), l.gratis ? 'Gratis' : fmt(l.cant * l.precio), l.color));
+  const ps = Calc.productosDe(rec).map(p => cfFila(p.cant + ' × ' + esc(p.nombre), fmt(p.cant * p.precio)));
+  return `<div class="cf-total"><b>${fmt(rec.total)}</b><small>${esc(rec.medio)}${rec.devolucion ? ' · devolución ' + fmt(rec.devolucion) : ''}</small></div>
+    <ul class="cf-lista">${ls.concat(ps).join('')}</ul>${extra || ''}`;
+}
+
+async function guardarVenta() {
+  if (S.confirmando || bloqueado()) return;
   const f = S.venta;
   const lineas = lineasDelCarrito();
   const productos = productosDelCarrito();
@@ -669,6 +701,13 @@ function guardarVenta() {
   rec.total = Calc.totalVenta(rec);
   if (prev) { rec.editadoPor = S.user.nombre; rec.editadoEn = nowLocal(); }
   else { rec.creadoPor = S.user.nombre; rec.creadoEn = nowLocal(); }
+  const pul = resumenPulseras(lineas);
+  const ok = await hojaConfirmar({
+    titulo: prev ? '¿Guardar los cambios de ' + esc(rec.nombre) + '?' : '¿Anotar esta venta?',
+    cuerpo: detalleVenta(rec, pul ? `<p class="cf-nota">Entregar: <b>${esc(pul)}</b></p>` : ''),
+    si: prev ? 'Sí, guardar' : 'Sí, anotar', no: 'Revisar'
+  });
+  if (!ok || bloqueado()) return;
   guardarLocal('registro', rec);
   const entrega = lineas.length ? ' · entrega ' + resumenPulseras(lineas) : '';
   toast(prev ? 'Cambios guardados' : rec.nombre + entrega + ' · ' + fmt(rec.total), 'ok');
@@ -692,16 +731,19 @@ function avisarStockBajo(v) {
   if (bajos.length) setTimeout(() => toast('Quedan pocas: ' + bajos.map(x => nombreItem(x.c.id) + ' ' + x.s.queda).join(', '), 'warn'), 3300);
 }
 
-function cambiarEstado(id, estado, rotas) {
-  if (bloqueado()) return;
+async function cambiarEstado(id, estado, rotas) {
+  if (S.confirmando || bloqueado()) return;
   const r = S.registros.find(x => x.id === id); if (!r) return;
   const conPulseras = Calc.lineasDe(r).some(l => l.color);
   // Con pulseras se pregunta qué pasó con ellas (ver panel en Vender); sin pulseras basta confirmar.
   if (estado === 'anulado' && conPulseras && rotas == null) { S.venta.abrir = 'anular'; renderTab(); setTimeout(() => { const el = document.querySelector('[data-key=anular-panel]'); if (el && el.scrollIntoView) el.scrollIntoView({ block: 'center', behavior: REDUCE ? 'auto' : 'smooth' }); }, 30); return; }
-  if (!conPulseras || estado !== 'anulado') {
-    const msg = estado === 'anulado' ? '¿Anular "' + r.nombre + '"? No se cobra y queda registrado quién la anuló.' : '¿Restaurar "' + r.nombre + '"?';
-    if (!confirm(msg)) return;
-  }
+  const anula = estado === 'anulado';
+  const ok = await hojaConfirmar({
+    titulo: (anula ? '¿Anular ' : '¿Restaurar ') + esc(r.nombre) + '?',
+    cuerpo: detalleVenta(r, `<p class="cf-nota">${anula ? 'No se cobra y queda registrado quién la anuló.' + (conPulseras ? (rotas ? ' Las pulseras se descuentan como <b>rotas</b>.' : ' Las pulseras <b>vuelven al stock</b>.') : '') : 'Vuelve a contar en la caja.'}</p>`),
+    si: anula ? 'Sí, anular' : 'Sí, restaurar', no: 'No', peligro: anula
+  });
+  if (!ok || bloqueado()) return;
   const lineas = Calc.lineasDe(r).map(l => { const x = Object.assign({}, l); delete x.rota; if (estado === 'anulado' && rotas && x.color) x.rota = true; return x; });
   guardarLocal('registro', Object.assign({}, r, { estado, lineas, editadoPor: S.user.nombre, editadoEn: nowLocal() }));
   toast(estado !== 'anulado' ? 'Venta restaurada' : rotas ? 'Venta anulada: sin cobro, pulseras descontadas como rotas' : 'Venta anulada: las pulseras vuelven al stock', 'ok');
@@ -746,10 +788,10 @@ function guardarMovimiento() {
   toast(msg, cantidad !== 0 && f.tipo === 'conteo' ? 'warn' : 'ok');
   renderTab();
 }
-function anularMovimiento(id) {
-  if (bloqueado()) return;
+async function anularMovimiento(id) {
+  if (S.confirmando || bloqueado()) return;
   const m = S.inventario.find(x => x.id === id); if (!m) return;
-  if (!confirm('¿Anular este movimiento de inventario?')) return;
+  if (!await hojaConfirmar({ titulo: '¿Anular este movimiento de inventario?', cuerpo: `<ul class="cf-lista">${cfFila(esc(nombreItem(m.producto)), (m.tipo === 'ajuste' && m.cantidad > 0 ? '+' : '') + m.cantidad)}</ul>`, si: 'Sí, anular', no: 'No', peligro: true }) || bloqueado()) return;
   guardarLocal('inventario', Object.assign({}, m, { estado: 'anulado', editadoPor: S.user.nombre, editadoEn: nowLocal() }));
   renderTab();
 }
@@ -769,10 +811,10 @@ function agregarGasto() {
   S.gform = { concepto: '', monto: '', pagadoDesde: 'Efectivo' };
   toast('Gasto anotado'); renderTab();
 }
-function anularGasto(id) {
-  if (bloqueado()) return;
+async function anularGasto(id) {
+  if (S.confirmando || bloqueado()) return;
   const g = S.gastos.find(x => x.id === id); if (!g) return;
-  if (!confirm('¿Anular el gasto "' + g.concepto + '" de ' + fmt(g.monto) + '?')) return;
+  if (!await hojaConfirmar({ titulo: '¿Anular este gasto?', cuerpo: `<ul class="cf-lista">${cfFila(esc(g.concepto), fmt(g.monto))}</ul>`, si: 'Sí, anular', no: 'No', peligro: true }) || bloqueado()) return;
   guardarLocal('gasto', Object.assign({}, g, { estado: 'anulado', editadoPor: S.user.nombre, editadoEn: nowLocal() }));
   renderTab();
 }
