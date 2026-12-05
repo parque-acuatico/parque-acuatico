@@ -390,12 +390,12 @@ main { max-width: 720px; margin: 0 auto; padding: 8px 16px 16px; }
 }
 
 /* ===== Lugares (sedes) ===== */
-.sede-fila { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 8px; }
+.sede-fila { grid-column: 1 / -1; display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 8px; }
 .sede-pill { display: inline-flex; align-items: center; gap: 6px; border: 0; background: rgba(255, 255, 255, .18); color: #fff; font: 700 15px var(--body); padding: 6px 12px; border-radius: 999px; }
 .sede-pill i { font-style: normal; font-size: 12px; opacity: .85; transition: transform .2s; }
 .sede-pill.abierto i { transform: rotate(180deg); }
 .sede-pill.fija { background: rgba(255, 255, 255, .12); }
-.sede-menu { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
+.sede-menu { grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
 .sede-menu .chip { background: rgba(255, 255, 255, .14); color: #fff; border-color: rgba(255, 255, 255, .3); }
 .sede-menu .chip.on { background: #fff; color: var(--deep); border-color: #fff; }
 #nav button span { white-space: nowrap; }
