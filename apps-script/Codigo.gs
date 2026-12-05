@@ -196,9 +196,10 @@ function manejar(req) {
   asegurarEsquema(false);
   const a = req.action;
   if (a === 'usuarios') {
-    return { ok: true, usuarios: leer('Usuarios').filter(esActivo).map(u => String(u.nombre).trim()).filter(String) };
+    // Por seguridad ya no se publica la lista de nombres: cada persona escribe su usuario.
+    return { ok: true, usuarios: [] };
   }
-  const user = autenticar(req.usuario, req.pin);
+  const user = autenticar(req.usuario, req.pin, req.disp);
   const sedes = leerSedes();
   if (a === 'login') {
     const s = resolverSede(user, req.sede, sedes);
@@ -256,11 +257,39 @@ function leerSedes() {
 }
 function esActivo(u) { return String(u.activo || 'si').trim().toLowerCase() !== 'no' && String(u.nombre).trim() !== ''; }
 
-function autenticar(nombre, pin) {
+const INTENTOS_MAX = 5, BLOQUEO_SEG = 15 * 60, INTENTOS_USUARIO = 20;
+/**
+ * Bloqueos por PIN equivocado:
+ *  - El teléfono que se equivoca 5 veces seguidas con un usuario queda bloqueado 15 minutos para ese usuario.
+ *  - Si un usuario acumula 20 fallos en una hora (desde cualquier teléfono), solo pueden entrar con él
+ *    los teléfonos donde ya había entrado antes. Así nadie puede dejar afuera al dueño equivocándose a propósito.
+ */
+function autenticar(nombre, pin, disp) {
+  const n = sinTildes(nombre).slice(0, 60), d = String(disp || 'sin-id').slice(0, 40);
+  const cache = CacheService.getScriptCache(), props = PropertiesService.getScriptProperties();
+  const kDisp = 'fallos_' + n + '_' + d, kUser = 'fallosu_' + n;
+  const fDisp = Number(cache.get(kDisp) || 0), fUser = Number(cache.get(kUser) || 0);
+  const conocidos = JSON.parse(props.getProperty('disp_' + n) || '[]');
+  const conocido = conocidos.indexOf(d) >= 0;
+  const MSJ = 'Demasiados intentos con este usuario en este teléfono. Espera 15 minutos o pide a la encargada que revise tu PIN.';
+  if (fDisp >= INTENTOS_MAX) throw new Error(MSJ);
+  if (fUser >= INTENTOS_USUARIO && !conocido) throw new Error(MSJ);
   const u = leer('Usuarios').filter(x => esActivo(x) &&
-    String(x.nombre).trim() === String(nombre || '').trim() &&
+    sinTildes(x.nombre) === n &&
     String(x.pin).trim() === String(pin || '').trim())[0];
-  if (!u) throw new Error('Usuario o PIN incorrecto');
+  if (!u) {
+    cache.put(kDisp, String(fDisp + 1), BLOQUEO_SEG);
+    cache.put(kUser, String(fUser + 1), 3600);
+    if (fDisp + 1 === INTENTOS_MAX || fUser + 1 === INTENTOS_USUARIO) {
+      try { registrarHistorial(String(nombre || ''), 'bloqueo por intentos fallidos', d, (fUser + 1) + ' PIN incorrectos en la última hora'); } catch (e) { }
+    }
+    throw new Error('Usuario o PIN incorrecto');
+  }
+  if (fDisp) cache.remove(kDisp);
+  if (!conocido && d !== 'sin-id') {
+    conocidos.push(d);
+    try { props.setProperty('disp_' + n, JSON.stringify(conocidos.slice(-10))); } catch (e) { }
+  }
   const rol = String(u.rol || '').trim().toLowerCase();
   return { nombre: String(u.nombre).trim(), rol, admin: rol === 'admin', sede: String(u.sede || '').trim() };
 }
@@ -551,13 +580,14 @@ function datosAdmin() {
     }
   };
 }
-function validarPin(pin) {
+function validarPin(pin, admin) {
   const p = String(pin == null ? '' : pin).trim();
-  if (!/^\d{4,8}$/.test(p)) throw new Error('El PIN debe tener entre 4 y 8 números');
+  const min = admin ? 6 : 4;
+  if (!new RegExp('^\\d{' + min + ',8}$').test(p)) throw new Error('El PIN debe tener entre ' + min + ' y 8 números' + (admin ? ' (administradores)' : ''));
   return p;
 }
 function cambiarPin(user, pinNuevo) {
-  const p = validarPin(pinNuevo);
+  const p = validarPin(pinNuevo, user.admin);
   const lock = LockService.getScriptLock(); lock.waitLock(30000);
   try {
     upsertFila('Usuarios', o => String(o.nombre).trim() === user.nombre, { pin: p });
@@ -594,7 +624,8 @@ function guardarAdmin(user, tipo, it, original) {
       const quedanAdmins = usuarios.filter(u => u !== orig && activoDe(u.activo) && String(u.rol).trim().toLowerCase() === 'admin').length + (rol === 'admin' && activo ? 1 : 0);
       if (!quedanAdmins) throw new Error('Tiene que quedar al menos un administrador activo');
       const obj = { nombre, rol, sede, activo: activo ? 'si' : 'no' };
-      if (it.pin != null && String(it.pin).trim() !== '') obj.pin = validarPin(it.pin);
+      if (it.pin != null && String(it.pin).trim() !== '') obj.pin = validarPin(it.pin, rol === 'admin');
+      else if (orig && rol === 'admin' && String(orig.pin || '').trim().length < 6) throw new Error('Los administradores necesitan un PIN de al menos 6 números: escribe uno nuevo');
       else if (!orig) throw new Error('Ponle un PIN de 4 a 8 números');
       upsertFila('Usuarios', o => orig ? String(o.nombre).trim() === String(orig.nombre).trim() : false, obj);
       id = nombre;

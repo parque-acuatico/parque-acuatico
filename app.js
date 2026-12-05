@@ -312,8 +312,14 @@ function guardarLocal(kind, obj) {
 }
 
 /* ---------- servidor (Google Apps Script) ---------- */
+/** Identificador de este teléfono (para que un bloqueo por PIN equivocado no afecte a los demás teléfonos). */
+function idDispositivo() {
+  let d = LS.get('pa_disp', null);
+  if (!d) { d = uid() + uid(); LS.set('pa_disp', d); }
+  return d;
+}
 async function api(action, payload, espera) {
-  const body = Object.assign({ action, usuario: S.user && S.user.nombre, pin: S.user && S.user.pin }, payload || {});
+  const body = Object.assign({ action, usuario: S.user && S.user.nombre, pin: S.user && S.user.pin, disp: idDispositivo() }, payload || {});
   const ctrl = new AbortController(); const t = setTimeout(() => ctrl.abort(), espera || 25000);
   try {
     const res = await fetch(API_URL, {
@@ -371,6 +377,13 @@ async function sync() {
     S.syncState = getQueue().length ? 'pending' : 'ok'; S.syncError = '';
   } catch (e) {
     S.syncState = navigator.onLine ? 'error' : 'offline'; S.syncError = e.message;
+    if (/PIN incorrecto|Demasiados intentos/i.test(e.message)) {
+      // No se reintenta con un PIN que ya no sirve (bloquearía al usuario). Lo pendiente queda guardado en el teléfono.
+      S.syncing = false;
+      S.loginMsg = /Demasiados/i.test(e.message) ? e.message : 'Tu PIN cambió o ya no tienes acceso. Vuelve a entrar.' + (getQueue().length ? ' Lo que registraste sigue guardado en este teléfono.' : '');
+      S.user = null; LS.del('pa_user'); cerrarAlerta(); render();
+      return;
+    }
   }
   S.syncing = false;
   renderHeader(); renderTab();
@@ -1003,15 +1016,12 @@ function sembrarPrueba(soloEscena) {
 }
 
 /* ---------- login ---------- */
-async function cargarUsuarios() {
-  if (DEMO) return;
-  try { const r = await api('usuarios'); S.usuarios = r.usuarios || []; LS.set('pa_usuarios', S.usuarios); if (!S.user) render(); }
-  catch (e) { const el = $('#lerr'); if (el) el.textContent = 'No se pudo conectar: ' + e.message; }
-}
+// La versión real ya no muestra la lista de usuarios: cada persona escribe su usuario y su PIN.
+async function cargarUsuarios() { LS.del('pa_usuarios'); }
 async function login() {
-  const nombre = $('#lu').value, pin = $('#lp') ? $('#lp').value.trim() : '';
+  const nombre = ($('#lu').value || '').trim().replace(/\s+/g, ' '), pin = $('#lp') ? $('#lp').value.trim() : '';
   const err = $('#lerr');
-  if (!nombre) { err.textContent = 'Elige tu nombre'; return; }
+  if (!nombre) { err.textContent = DEMO ? 'Elige tu nombre' : 'Escribe tu usuario'; return; }
   pedirPermisoNotif(); audioCtx();
   if (DEMO) {
     const u = usuariosDemo().find(x => x.nombre === nombre) || usuariosDemo()[0];
@@ -1024,12 +1034,13 @@ async function login() {
       S.user = { nombre, pin };
       const r = await api('login', { sede: LS.get('pa_sede', null) });
       S.user = { nombre: r.usuario.nombre, pin, rol: r.usuario.rol, sede: r.usuario.sede || '' };
+      LS.set('pa_ultimo_usuario', r.usuario.nombre);
       if (Array.isArray(r.sedes) && r.sedes.length) { S.sedes = r.sedes; LS.set('pa_sedes', r.sedes); }
       S.sede = (r.config && r.config.sede) || sedeInicial();
       aplicarConfig(r.config);
     } catch (e) { S.user = null; err.textContent = e.message; return; }
   }
-  LS.set('pa_user', S.user);
+  LS.set('pa_user', S.user); S.loginMsg = '';
   if (!S.sede || DEMO) S.sede = sedeInicial();
   LS.set('pa_sede', S.sede);
   S.fecha = hoy();
@@ -1156,9 +1167,12 @@ function vistaLogin() {
       ${PRUEBA ? `<p class="info"><b>Versión de prueba.</b> Trae tres lugares con días inventados: anteayer y ayer cerrados, y hoy con grupos en el agua. Nada de esto llega a la caja real.<br><br>
         <b>Usuario 1</b> es administrador: ve los tres lugares y los reportes. <b>Usuario 2</b> trabaja en Licán Ray y <b>Usuario 3</b> en Pucón: solo ven su lugar.</p>`
         : DEMO ? '<p class="info">Modo de prueba: lo que registres queda solo en este teléfono.</p>' : ''}
-      <label class="lbl" for="lu">¿Quién eres?</label>
-      <select id="lu" class="inp">${ops ? '<option value="">Elige tu nombre</option>' + ops : '<option value="">Cargando usuarios…</option>'}</select>
-      ${DEMO ? '' : '<label class="lbl" for="lp">PIN</label><input id="lp" class="inp" type="password" inputmode="numeric" autocomplete="off" maxlength="8">'}
+      ${DEMO ? `<label class="lbl" for="lu">¿Quién eres?</label>
+      <select id="lu" class="inp"><option value="">Elige tu nombre</option>${ops}</select>`
+      : `<label class="lbl" for="lu">Usuario</label>
+      <input id="lu" class="inp" autocomplete="username" autocapitalize="words" spellcheck="false" value="${esc(LS.get('pa_ultimo_usuario', '') || '')}" placeholder="Tu nombre de usuario">
+      <label class="lbl" for="lp">PIN</label><input id="lp" class="inp" type="password" inputmode="numeric" autocomplete="current-password" maxlength="8">
+      ${S.loginMsg ? `<p class="err">${esc(S.loginMsg)}</p>` : ''}`}
       <button class="btn coral big" data-act="login">Entrar</button>
       <p id="lerr" class="err"></p>
     </div>
@@ -1751,7 +1765,7 @@ function guardarAdminLocal(tipo, it, original) {
     if (rol === 'cajero' && !sede) throw new Error('Elige el lugar donde trabaja');
     if (orig && orig.nombre === S.user.nombre && (!activo || rol !== 'admin')) throw new Error('No puedes quitarte el rol de administrador ni desactivarte a ti mismo');
     if (!d.usuarios.filter(u => u !== orig && u.activo && u.rol === 'admin').length && !(rol === 'admin' && activo)) throw new Error('Tiene que quedar al menos un administrador activo');
-    if (it.pin) { if (!/^\d{4,8}$/.test(it.pin)) throw new Error('El PIN debe tener entre 4 y 8 números'); }
+    if (it.pin) { const min = rol === 'admin' ? 6 : 4; if (!new RegExp('^\\d{' + min + ',8}$').test(it.pin)) throw new Error('El PIN debe tener entre ' + min + ' y 8 números'); }
     else if (!orig) throw new Error('Ponle un PIN de 4 a 8 números');
     const obj = { nombre, rol, sede, activo, tienePin: true };
     if (orig) Object.assign(orig, obj); else d.usuarios.push(obj);
@@ -1811,7 +1825,8 @@ function refrescarConfig() {
 }
 async function cambiarMiPin() {
   const p = S.adm.pin;
-  if (!/^\d{4,8}$/.test(p.nuevo)) return toast('El PIN debe tener entre 4 y 8 números', 'err');
+  const min = esAdmin() ? 6 : 4;
+  if (!new RegExp('^\\d{' + min + ',8}$').test(p.nuevo)) return toast('El PIN debe tener entre ' + min + ' y 8 números', 'err');
   if (p.nuevo !== p.repetir) return toast('Los dos PIN no coinciden', 'err');
   soltarFoco();
   try {
@@ -1885,7 +1900,7 @@ function formAdmin() {
   if (e.tipo === 'usuario') {
     titulo = nuevo ? 'Nuevo usuario' : 'Editar a ' + esc(e.original);
     cuerpo = `${campo('nombre', 'Nombre', 'autocapitalize="words" maxlength="40"')}
-      ${campo('pin', nuevo ? 'PIN (4 a 8 números)' : 'PIN nuevo <span class="muted">(vacío = no cambia)</span>', 'inputmode="numeric" maxlength="8" type="password"')}
+      ${campo('pin', (nuevo ? 'PIN' : 'PIN nuevo') + (it.rol === 'admin' ? ' (6 a 8 números)' : ' (4 a 8 números)') + (nuevo ? '' : ' <span class="muted">(vacío = no cambia)</span>'), 'inputmode="numeric" maxlength="8" type="password"')}
       <p class="sub-t">Rol</p>
       ${chips('rol', [['cajero', 'Trabajador'], ['admin', 'Administrador']], it.rol, 'aset')}
       <p class="ayuda">${it.rol === 'admin' ? 'Ve los tres lugares, los reportes y estos ajustes, y puede reabrir cajas.' : 'Solo ve y registra en su lugar.'}</p>
@@ -2171,6 +2186,7 @@ document.addEventListener('change', e => {
 });
 document.addEventListener('keydown', e => {
   if (e.key === 'Enter' && e.target.id === 'lp') login();
+  if (e.key === 'Enter' && e.target.id === 'lu' && $('#lp')) $('#lp').focus();
   if (e.key === 'Enter' && e.target.id === 'f-nombre') e.target.blur();
   if (e.key === 'Enter' && e.target.dataset && e.target.dataset.cfg === 'colorNuevo') ACT['rot-agregar']();
   if (e.key === 'Enter' && e.target.dataset && e.target.dataset.ifield) guardarMovimiento();
