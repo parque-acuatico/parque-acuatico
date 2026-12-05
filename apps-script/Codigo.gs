@@ -236,8 +236,9 @@ function manejar(req) {
     return Object.assign({ ok: true }, datosAdmin());
   }
   if (a === 'reporte') {
-    if (!user.admin) throw new Error('Solo los administradores pueden ver los reportes');
-    return Object.assign({ ok: true }, reporte(String(req.desde), String(req.hasta), req.sede || '*', sedes));
+    if (!user.admin && user.rol !== 'adminlugar') throw new Error('Solo los administradores pueden ver los reportes');
+    const sedeRep = user.admin ? (req.sede || '*') : sedeUsuario(user, sedes);   // un administrador de lugar solo ve el suyo
+    return Object.assign({ ok: true }, reporte(String(req.desde), String(req.hasta), sedeRep, sedes));
   }
   throw new Error('Acción desconocida: ' + a);
 }
@@ -304,7 +305,9 @@ function resolverSede(user, pedida, sedes) {
   return sedeUsuario(user, sedes);
 }
 // admin: todos los lugares · cajero (Trabajador): vende en su lugar · control: solo mira En el agua de su lugar
-function rolValido(r) { r = String(r || '').trim().toLowerCase(); return r === 'admin' || r === 'control' ? r : 'cajero'; }
+// adminlugar (Administrador de lugar): solo Inventario y Reportes de su lugar
+function rolValido(r) { r = String(r || '').trim().toLowerCase(); return r === 'admin' || r === 'control' || r === 'adminlugar' ? r : 'cajero'; }
+function pinLargo(rol) { return rol === 'admin' || rol === 'adminlugar'; }
 function puedeSede(user, sede, sedes) { return user.admin || mismaSede(sedeUsuario(user, sedes), sede); }
 
 /* ---------------- configuración ---------------- */
@@ -379,6 +382,7 @@ function aplicarOps(ops, user, sedes) {
       const d = op.data;
       const s = d.sede ? (sedes.filter(x => mismaSede(x, d.sede))[0] || '') : resolverSede(user, null, sedes);
       if (user.rol === 'control') return rechazar(op, 'Un usuario de control no puede registrar cambios');
+      if (user.rol === 'adminlugar' && op.kind !== 'inventario') return rechazar(op, 'Un administrador de lugar solo puede anotar inventario');
       if (!s) return rechazar(op, 'Lugar desconocido');
       if (!puedeSede(user, s, sedes)) return rechazar(op, 'Sin permiso para ese lugar');
       d.sede = s;
@@ -591,7 +595,7 @@ function validarPin(pin, admin) {
   return p;
 }
 function cambiarPin(user, pinNuevo) {
-  const p = validarPin(pinNuevo, user.admin);
+  const p = validarPin(pinNuevo, pinLargo(user.rol));
   const lock = LockService.getScriptLock(); lock.waitLock(30000);
   try {
     upsertFila('Usuarios', o => String(o.nombre).trim() === user.nombre, { pin: p });
@@ -628,7 +632,7 @@ function guardarAdmin(user, tipo, it, original) {
       const quedanAdmins = usuarios.filter(u => u !== orig && activoDe(u.activo) && String(u.rol).trim().toLowerCase() === 'admin').length + (rol === 'admin' && activo ? 1 : 0);
       if (!quedanAdmins) throw new Error('Tiene que quedar al menos un administrador activo');
       const obj = { nombre, rol, sede, activo: activo ? 'si' : 'no' };
-      if (it.pin != null && String(it.pin).trim() !== '') obj.pin = validarPin(it.pin, rol === 'admin');
+      if (it.pin != null && String(it.pin).trim() !== '') obj.pin = validarPin(it.pin, pinLargo(rol));
       else if (orig && rol === 'admin' && String(orig.pin || '').trim().length < 6) throw new Error('Los administradores necesitan un PIN de al menos 6 números: escribe uno nuevo');
       else if (!orig) throw new Error('Ponle un PIN de 4 a 8 números');
       upsertFila('Usuarios', o => orig ? String(o.nombre).trim() === String(orig.nombre).trim() : false, obj);

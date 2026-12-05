@@ -17,7 +17,8 @@ const USUARIOS_PRUEBA = [
   { nombre: 'Usuario 1', rol: 'admin', sede: '' },
   { nombre: 'Usuario 2', rol: 'cajero', sede: 'Licán Ray' },
   { nombre: 'Usuario 3', rol: 'cajero', sede: 'Pucón' },
-  { nombre: 'Usuario 4', rol: 'control', sede: 'Licán Ray' }
+  { nombre: 'Usuario 4', rol: 'control', sede: 'Licán Ray' },
+  { nombre: 'Usuario 5', rol: 'adminlugar', sede: 'Pucón' }
 ];
 const COLORES_MEDIA_DEF = ['Verde', 'Azul', 'Roja', 'Amarilla', 'Naranja', 'Morada', 'Rosada', 'Blanca'];
 // Igual que la pestaña Entradas de la planilla (precios por defecto).
@@ -246,7 +247,10 @@ const S = {
 function esAdmin() { return !!S.user && String(S.user.rol || '').toLowerCase() === 'admin'; }
 // Control: solo mira En el agua de su lugar (no vende, no ve montos)
 function esControl() { return !!S.user && String(S.user.rol || '').toLowerCase() === 'control'; }
-function rolDe(r) { r = String(r || '').toLowerCase(); return r === 'admin' || r === 'control' ? r : 'cajero'; }
+// Administrador de lugar: solo Inventario y Reportes de su lugar
+function esAdminLugar() { return !!S.user && String(S.user.rol || '').toLowerCase() === 'adminlugar'; }
+function rolDe(r) { r = String(r || '').toLowerCase(); return r === 'admin' || r === 'control' || r === 'adminlugar' ? r : 'cajero'; }
+const pinLargo = rol => rol === 'admin' || rol === 'adminlugar';
 function sedeInicial() {
   if (S.user && S.user.sede && !esAdmin()) return S.user.sede;
   const guardada = LS.get('pa_sede', null);
@@ -904,7 +908,7 @@ function rangoRapido(k) {
   if (k === 'mes') return [h.slice(0, 8) + '01', h];
   return [fechaMas(-29), h];
 }
-function nuevoReporte() { const r = rangoRapido('7'); return { sede: '*', desde: r[0], hasta: r[1], rapido: '7', datos: null, cargando: false, error: '' }; }
+function nuevoReporte() { const r = rangoRapido('7'); return { sede: esAdminLugar() ? S.user.sede : '*', desde: r[0], hasta: r[1], rapido: '7', datos: null, cargando: false, error: '' }; }
 function reporteLocal(desde, hasta, sedePed) {
   const lista = sedePed === '*' ? S.sedes : S.sedes.filter(s => mismaSede(s, sedePed));
   const porSede = [], todosR = [], todosG = [], cierres = [];
@@ -935,6 +939,7 @@ function reporteLocal(desde, hasta, sedePed) {
 async function verReporte() {
   const r = S.rep;
   if (r.desde > r.hasta) return toast('La fecha "desde" es posterior a "hasta"', 'err');
+  if (esAdminLugar()) r.sede = S.user.sede;
   r.cargando = true; r.error = ''; renderTab();
   try {
     r.datos = DEMO ? reporteLocal(r.desde, r.hasta, r.sede) : await api('reporte', { desde: r.desde, hasta: r.hasta, sede: r.sede }, 60000);
@@ -960,7 +965,7 @@ function sembrarPrueba(soloEscena) {
     S.config = cfg;   // los colores de ½ hora se calculan con la configuración del lugar
     const E = id => cfg.entradas.find(e => e.id === id);
     const P = id => cfg.productos.find(p => p.id === id);
-    const usuarios = USUARIOS_PRUEBA.filter(u => u.rol !== 'control' && (!u.sede || mismaSede(u.sede, sede))).map(u => u.nombre);
+    const usuarios = USUARIOS_PRUEBA.filter(u => (u.rol === 'admin' || u.rol === 'cajero') && (!u.sede || mismaSede(u.sede, sede))).map(u => u.nombre);
     const escala = si === 0 ? 1 : 0.6;
     let n = 0, num = 0;
     const venta = (fecha, minuto, o) => {
@@ -1093,7 +1098,7 @@ async function login() {
   LS.set('pa_sede', S.sede);
   S.fecha = hoy();
   cargarConfig(); loadDay();
-  S.venta = nuevaVenta(); S.tab = esControl() ? 'grupos' : 'vender'; S.rep = nuevoReporte(); S.adm = nuevoAdm();
+  S.venta = nuevaVenta(); S.tab = esControl() ? 'grupos' : esAdminLugar() ? 'inventario' : 'vender'; S.rep = nuevoReporte(); S.adm = nuevoAdm();
   const app = $('#app'); app.innerHTML = '';
   render(); sync(); revisarAlertas();
 }
@@ -1136,7 +1141,9 @@ function tabsVisibles() {
     ['inventario', 'Inventario', '<path d="M3 7l9-4 9 4-9 4-9-4z"/><path d="M3 7v10l9 4 9-4V7M12 11v10"/>'],
     ['caja', 'Caja', '<rect x="3" y="6" width="18" height="13" rx="2"/><path d="M3 10h18M7 15h3"/>']
   ];
-  if (esAdmin()) t.push(['reportes', 'Reportes', '<path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/>']);
+  const rep = ['reportes', 'Reportes', '<path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/>'];
+  if (esAdminLugar()) return [t[2], rep];
+  if (esAdmin()) t.push(rep);
   return t;
 }
 function aparecer(el) {
@@ -1159,7 +1166,8 @@ function renderTab() {
   if (!S.venta) S.venta = nuevaVenta();
   if (!S.rep) S.rep = nuevoReporte();
   if (!S.adm) S.adm = nuevoAdm();
-  if (S.tab === 'reportes' && !esAdmin()) S.tab = 'vender';
+  if (S.tab === 'reportes' && !esAdmin() && !esAdminLugar()) S.tab = 'vender';
+  if (esAdminLugar() && ['inventario', 'reportes', 'ajustes'].indexOf(S.tab) < 0) S.tab = 'inventario';
   if (esControl() && S.tab !== 'grupos' && S.tab !== 'ajustes') S.tab = 'grupos';
   const vista = S.tab === 'vender' ? vistaVender() : S.tab === 'grupos' ? vistaGrupos() : S.tab === 'inventario' ? vistaInventario()
     : S.tab === 'caja' ? vistaCaja() : S.tab === 'ajustes' ? vistaAjustes() : vistaReportes();
@@ -1215,7 +1223,7 @@ function vistaLogin() {
     </div>
     <div class="login-form">
       ${PRUEBA ? `<p class="info"><b>Versión de prueba.</b> Trae tres lugares con días inventados: anteayer y ayer cerrados, y hoy con grupos en el agua. Nada de esto llega a la caja real.<br><br>
-        <b>Usuario 1</b> es administrador: ve los tres lugares y los reportes. <b>Usuario 2</b> trabaja en Licán Ray y <b>Usuario 3</b> en Pucón: solo ven su lugar. <b>Usuario 4</b> es de control en Licán Ray: solo ve quién está en el agua.</p>`
+        <b>Usuario 1</b> es administrador: ve los tres lugares y los reportes. <b>Usuario 2</b> trabaja en Licán Ray y <b>Usuario 3</b> en Pucón: solo ven su lugar. <b>Usuario 4</b> es de control en Licán Ray: solo ve quién está en el agua. <b>Usuario 5</b> administra Pucón: solo ve su inventario y sus reportes.</p>`
         : DEMO ? '<p class="info">Modo de prueba: lo que registres queda solo en este teléfono.</p>' : ''}
       ${DEMO ? `<label class="lbl" for="lu">¿Quién eres?</label>
       <select id="lu" class="inp"><option value="">Elige tu nombre</option>${ops}</select>`
@@ -1771,7 +1779,7 @@ function vistaReportes() {
   return `<section class="card" data-key="r-filtro">
       <h2 class="card-h">Reportes</h2>
       <p class="sub-t">Lugar</p>
-      ${chips('sede', [['*', 'Todos']].concat(S.sedes.map(s => [s, esc(s)])), r.sede, 'rset')}
+      ${esAdminLugar() ? `<p class="frase" data-key="r-mi-sede"><b>${esc(S.user.sede)}</b></p>` : chips('sede', [['*', 'Todos']].concat(S.sedes.map(s => [s, esc(s)])), r.sede, 'rset')}
       <p class="sub-t">Período</p>
       ${chips('rapido', rapidos, r.rapido, 'rset')}
       <div class="row2 r-fechas">
@@ -1818,7 +1826,7 @@ function guardarAdminLocal(tipo, it, original) {
     if (rol !== 'admin' && !sede) throw new Error('Elige el lugar donde trabaja');
     if (orig && orig.nombre === S.user.nombre && (!activo || rol !== 'admin')) throw new Error('No puedes quitarte el rol de administrador ni desactivarte a ti mismo');
     if (!d.usuarios.filter(u => u !== orig && u.activo && u.rol === 'admin').length && !(rol === 'admin' && activo)) throw new Error('Tiene que quedar al menos un administrador activo');
-    if (it.pin) { const min = rol === 'admin' ? 6 : 4; if (!new RegExp('^\\d{' + min + ',8}$').test(it.pin)) throw new Error('El PIN debe tener entre ' + min + ' y 8 números'); }
+    if (it.pin) { const min = pinLargo(rol) ? 6 : 4; if (!new RegExp('^\\d{' + min + ',8}$').test(it.pin)) throw new Error('El PIN debe tener entre ' + min + ' y 8 números'); }
     else if (!orig) throw new Error('Ponle un PIN de 4 a 8 números');
     const obj = { nombre, rol, sede, activo, tienePin: true };
     if (orig) Object.assign(orig, obj); else d.usuarios.push(obj);
@@ -1953,10 +1961,10 @@ function formAdmin() {
   if (e.tipo === 'usuario') {
     titulo = nuevo ? 'Nuevo usuario' : 'Editar a ' + esc(e.original);
     cuerpo = `${campo('nombre', 'Nombre', 'autocapitalize="words" maxlength="40"')}
-      ${campo('pin', (nuevo ? 'PIN' : 'PIN nuevo') + (it.rol === 'admin' ? ' (6 a 8 números)' : ' (4 a 8 números)') + (nuevo ? '' : ' <span class="muted">(vacío = no cambia)</span>'), 'inputmode="numeric" maxlength="8" type="password"')}
+      ${campo('pin', (nuevo ? 'PIN' : 'PIN nuevo') + (pinLargo(it.rol) ? ' (6 a 8 números)' : ' (4 a 8 números)') + (nuevo ? '' : ' <span class="muted">(vacío = no cambia)</span>'), 'inputmode="numeric" maxlength="8" type="password"')}
       <p class="sub-t">Rol</p>
-      ${chips('rol', [['cajero', 'Trabajador'], ['control', 'Control'], ['admin', 'Administrador']], it.rol, 'aset')}
-      <p class="ayuda">${it.rol === 'admin' ? 'Ve los tres lugares, los reportes y estos ajustes, y puede reabrir cajas.' : it.rol === 'control' ? 'Solo ve En el agua de su lugar: quién está, con qué color y cuándo sale. No vende ni ve montos.' : 'Solo ve y registra en su lugar.'}</p>
+      ${chips('rol', [['cajero', 'Trabajador'], ['control', 'Control'], ['adminlugar', 'Administrador de lugar'], ['admin', 'Administrador']], it.rol, 'aset')}
+      <p class="ayuda">${it.rol === 'admin' ? 'Ve los tres lugares, los reportes y estos ajustes, y puede reabrir cajas.' : it.rol === 'control' ? 'Solo ve En el agua de su lugar: quién está, con qué color y cuándo sale. No vende ni ve montos.' : it.rol === 'adminlugar' ? 'Solo ve Inventario y Reportes de su lugar. Puede anotar llegadas y conteos, pero no vende ni cambia ajustes.' : 'Solo ve y registra en su lugar.'}</p>
       ${it.rol !== 'admin' ? `<p class="sub-t">Lugar donde trabaja</p>${chips('sede', sedes.map(x => [x, esc(x)]), it.sede, 'aset')}` : ''}
       ${nuevo ? '' : toggle('activo', it.activo, 'aset', 'Puede entrar', 'Sin acceso')}`;
   } else if (e.tipo === 'sede') {
@@ -2029,7 +2037,7 @@ function vistaAjustes() {
     <h2 class="card-h">Usuarios</h2>
     <p class="ayuda">Cada persona entra con su nombre y PIN. A quien ya no trabaje, quítale el acceso (su nombre queda en las ventas que hizo).</p>
     ${d.usuarios.map(u => filaAdm('usuario', u.nombre, esc(u.nombre) + (u.nombre === S.user.nombre ? ' <span class="muted">(tú)</span>' : ''),
-      (u.rol === 'admin' ? 'Administrador · todos los lugares' : (u.rol === 'control' ? 'Control · ' : 'Trabajador · ') + esc(u.sede || 'sin lugar')) + (u.activo ? '' : ' · <em>sin acceso</em>'),
+      (u.rol === 'admin' ? 'Administrador · todos los lugares' : (u.rol === 'control' ? 'Control · ' : u.rol === 'adminlugar' ? 'Administrador de lugar · ' : 'Trabajador · ') + esc(u.sede || 'sin lugar')) + (u.activo ? '' : ' · <em>sin acceso</em>'),
       `<span class="avatar sm">${inicial(u.nombre)}</span>`, !u.activo)).join('')}
     ${botonNuevo('usuario', 'Agregar usuario')}
   </section>
