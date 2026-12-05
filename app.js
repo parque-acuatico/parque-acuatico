@@ -833,7 +833,8 @@ function textoResumen() {
   L.push('Efectivo que debe haber en caja: ' + fmt(R.efectivoEsperado));
   if (S.cierre && S.cierre.efectivoContado !== '' && S.cierre.efectivoContado != null && diaCerrado())
     L.push('Efectivo contado: ' + fmt(S.cierre.efectivoContado) + ' (diferencia ' + fmt(S.cierre.difEfectivo) + ')');
-  const ps = Object.keys(R.porPersona);
+  // El detalle por persona solo va en el resumen de un administrador: una cajera comparte los totales de su lugar.
+  const ps = esAdmin() ? Object.keys(R.porPersona).filter(n => R.porPersona[n].ventas > 0) : [];
   if (ps.length) { L.push(''); ps.forEach(n => L.push(n + ': ' + R.porPersona[n].ventas + ' ventas, ' + fmt(R.porPersona[n].monto) + ' (efectivo ' + fmt(R.porPersona[n].efectivo) + ', débito ' + fmt(R.porPersona[n].debito) + ')')); }
   const pul = Object.keys(R.porColor).map(c => c + ' ' + R.porColor[c].cant + (st['pulsera:' + c] && st['pulsera:' + c].queda != null ? ' (quedan ' + st['pulsera:' + c].queda + ')' : ''));
   if (pul.length) { L.push(''); L.push('Pulseras: ' + pul.join(' · ')); }
@@ -1615,7 +1616,7 @@ function vistaCaja() {
     }).join('') + fila('Total' + (R.rotas ? ` <small>+ ${R.rotas} rotas</small>` : ''), `${R.pulseras}`, 'tot', 'pk-tot') : '<p class="muted" data-key="sin-pul">Todavía no se entregan pulseras.</p>'}
   </section>
 
-  ${tablaPersonas(R.porPersona, 'personas')}
+  ${esAdmin() ? tablaPersonas(R.porPersona, 'personas') : ''}
 
   <section class="card" data-key="gastos">
     <h2 class="card-h">Gastos</h2>

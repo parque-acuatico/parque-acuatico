@@ -271,7 +271,7 @@ function autenticar(nombre, pin, disp) {
   const fDisp = Number(cache.get(kDisp) || 0), fUser = Number(cache.get(kUser) || 0);
   const conocidos = JSON.parse(props.getProperty('disp_' + n) || '[]');
   const conocido = conocidos.indexOf(d) >= 0;
-  const MSJ = 'Demasiados intentos con este usuario en este teléfono. Espera 15 minutos o pide a la encargada que revise tu PIN.';
+  const MSJ = 'Demasiados intentos con este usuario en este teléfono. Espera 15 minutos o pide a un administrador que revise tu PIN.';
   if (fDisp >= INTENTOS_MAX) throw new Error(MSJ);
   if (fUser >= INTENTOS_USUARIO && !conocido) throw new Error(MSJ);
   const u = leer('Usuarios').filter(x => esActivo(x) &&
