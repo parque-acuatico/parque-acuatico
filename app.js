@@ -2008,6 +2008,15 @@ function filaAdm(tipo, key, titulo, sub, extra, off) {
   return `<button type="button" class="adm-fila ${off ? 'off' : ''}" data-key="af-${tipo}-${esc(key)}" data-act="aeditar" data-f="${tipo}" data-v="${esc(key)}">
     ${extra || ''}<span><b>${titulo}</b><small>${sub}</small></span><i class="adm-ed">Editar</i></button>`;
 }
+// Lo apagado (no se vende, sin acceso, cerrado) queda guardado pero escondido bajo un botón, para que la lista no se llene
+function listaAdm(tipo, items, activo, fila, txtOff) {
+  const e = S.adm.edit, ver = (S.adm.ver || {})[tipo];
+  const on = items.filter(activo), off = items.filter(x => !activo(x));
+  const editando = x => e && e.tipo === tipo && e.original === (x.id || x.nombre);
+  const visibles = ver ? off : off.filter(editando);
+  return on.map(fila).join('') + visibles.map(fila).join('') + (off.length
+    ? `<button type="button" class="link adm-ver" data-key="ver-${tipo}" data-act="aver" data-v="${tipo}">${ver ? 'Ocultar ' + txtOff : 'Ver ' + off.length + ' ' + txtOff}</button>` : '');
+}
 function botonNuevo(tipo, txt) {
   const e = S.adm.edit;
   if (e && e.tipo === tipo && !e.original) return formAdmin();
@@ -2036,30 +2045,30 @@ function vistaAjustes() {
   return `<section class="card" data-key="adm-usuarios">
     <h2 class="card-h">Usuarios</h2>
     <p class="ayuda">Cada persona entra con su nombre y PIN. A quien ya no trabaje, quítale el acceso (su nombre queda en las ventas que hizo).</p>
-    ${d.usuarios.map(u => filaAdm('usuario', u.nombre, esc(u.nombre) + (u.nombre === S.user.nombre ? ' <span class="muted">(tú)</span>' : ''),
+    ${listaAdm('usuario', d.usuarios, u => u.activo, u => filaAdm('usuario', u.nombre, esc(u.nombre) + (u.nombre === S.user.nombre ? ' <span class="muted">(tú)</span>' : ''),
       (u.rol === 'admin' ? 'Administrador · todos los lugares' : (u.rol === 'control' ? 'Control · ' : u.rol === 'adminlugar' ? 'Administrador de lugar · ' : 'Trabajador · ') + esc(u.sede || 'sin lugar')) + (u.activo ? '' : ' · <em>sin acceso</em>'),
-      `<span class="avatar sm">${inicial(u.nombre)}</span>`, !u.activo)).join('')}
+      `<span class="avatar sm">${inicial(u.nombre)}</span>`, !u.activo), 'sin acceso')}
     ${botonNuevo('usuario', 'Agregar usuario')}
   </section>
 
   <section class="card" data-key="adm-entradas">
     <h2 class="card-h">Entradas y juegos</h2>
     <p class="ayuda">Un cambio de precio vale para las ventas nuevas; las ya hechas guardan el precio que se cobró.</p>
-    ${d.entradas.map(e => filaAdm('entrada', e.id, esc(e.nombre) + ' · ' + (e.gratis ? 'Gratis' : e.precio ? fmt(e.precio) : '<em>falta precio</em>'),
+    ${listaAdm('entrada', d.entradas, e => e.activo, e => filaAdm('entrada', e.id, esc(e.nombre) + ' · ' + (e.gratis ? 'Gratis' : e.precio ? fmt(e.precio) : '<em>falta precio</em>'),
       conTiempo(e) + ' · pulsera ' + esc(e.color || 'del turno') + ' · ' + esc(lugaresTxt(e.sedes)) + (e.activo ? '' : ' · <em>no se vende</em>'),
-      `<span class="pulsera-vis mini" style="--c:${e.color ? colorHex(e.color) : 'conic-gradient(#43a047 0 25%,#1e88e5 0 50%,#e53935 0 75%,#fdd835 0)'}"></span>`, !e.activo)).join('')}
+      `<span class="pulsera-vis mini" style="--c:${e.color ? colorHex(e.color) : 'conic-gradient(#43a047 0 25%,#1e88e5 0 50%,#e53935 0 75%,#fdd835 0)'}"></span>`, !e.activo), 'que no se venden')}
     ${botonNuevo('entrada', 'Agregar entrada o juego')}
   </section>
 
   <section class="card" data-key="adm-productos">
     <h2 class="card-h">Productos</h2>
-    ${d.productos.map(p => filaAdm('producto', p.id, esc(p.nombre) + ' · ' + fmt(p.precio), 'Aviso con ' + p.aviso_bajo + ' o menos · ' + esc(lugaresTxt(p.sedes)) + (p.activo ? '' : ' · <em>no se vende</em>'), '', !p.activo)).join('')}
+    ${listaAdm('producto', d.productos, p => p.activo, p => filaAdm('producto', p.id, esc(p.nombre) + ' · ' + fmt(p.precio), 'Aviso con ' + p.aviso_bajo + ' o menos · ' + esc(lugaresTxt(p.sedes)) + (p.activo ? '' : ' · <em>no se vende</em>'), '', !p.activo), 'que no se venden')}
     ${botonNuevo('producto', 'Agregar producto')}
   </section>
 
   <section class="card" data-key="adm-lugares">
     <h2 class="card-h">Lugares</h2>
-    ${d.sedes.map(x => filaAdm('sede', x.nombre, esc(x.nombre), x.activo ? 'Abierto' : '<em>Cerrado</em>', `<span class="adm-ic">${ICON.pin}</span>`, !x.activo)).join('')}
+    ${listaAdm('sede', d.sedes, x => x.activo, x => filaAdm('sede', x.nombre, esc(x.nombre), x.activo ? 'Abierto' : '<em>Cerrado</em>', `<span class="adm-ic">${ICON.pin}</span>`, !x.activo), 'cerrados')}
     ${botonNuevo('sede', 'Agregar lugar')}
   </section>
 
@@ -2191,6 +2200,7 @@ const ACT = {
     verReporte();
   },
   'ver-reporte': verReporte,
+  aver(v) { S.adm.ver = Object.assign({}, S.adm.ver, { [v]: !(S.adm.ver || {})[v] }); renderTab(); },
   compartir,
   'probar-alerta'() {
     if (bloqueado()) return;
