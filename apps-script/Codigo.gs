@@ -550,6 +550,17 @@ function upsertFila(hoja, coincide, obj) {
   escribirFila(sh, h, fila > 0 ? fila : Math.max(sh.getLastRow(), 1) + 1, nuevo);
   return prev;
 }
+/** Borra la fila que cumple la condición (devuelve la fila borrada o null). */
+function borrarFila(hoja, coincide) {
+  const sh = SpreadsheetApp.getActive().getSheetByName(hoja);
+  const h = HOJAS[hoja];
+  const filas = sh.getLastRow() > 1 ? sh.getRange(2, 1, sh.getLastRow() - 1, h.length).getValues() : [];
+  for (let i = 0; i < filas.length; i++) {
+    const o = aObjeto(h, filas[i]);
+    if (coincide(o)) { sh.deleteRow(i + 2); return o; }
+  }
+  return null;
+}
 function datosAdmin() {
   const cfgFilas = leer('Config');
   const valor = (k, sede) => {
@@ -615,7 +626,17 @@ function guardarAdmin(user, tipo, it, original) {
   try {
     const todasSedes = leer('Sedes').map(x => String(x.nombre).trim()).filter(String);
     let detalle = '', id = '';
-    if (tipo === 'usuario') {
+    if (tipo === 'usuario' && it && it.eliminar) {
+      // Eliminar de verdad: deja de existir y no aparece más. Sus ventas guardan su nombre escrito, así que el historial no se pierde.
+      const usuarios = leer('Usuarios').filter(u => String(u.nombre).trim());
+      const orig = usuarios.filter(u => String(u.nombre).trim() === String(original || '').trim())[0];
+      if (!orig) throw new Error('No se encontró ese usuario');
+      if (String(orig.nombre).trim() === user.nombre) throw new Error('No puedes eliminarte a ti mismo');
+      const esAdminActivo = u => activoDe(u.activo) && String(u.rol).trim().toLowerCase() === 'admin';
+      if (esAdminActivo(orig) && !usuarios.some(u => u !== orig && esAdminActivo(u))) throw new Error('Tiene que quedar al menos un administrador activo');
+      borrarFila('Usuarios', o => String(o.nombre).trim() === String(orig.nombre).trim());
+      id = String(orig.nombre).trim(); detalle = 'eliminado (' + rolValido(orig.rol) + (orig.sede ? ' en ' + orig.sede : '') + ')';
+    } else if (tipo === 'usuario') {
       const nombre = String(it.nombre || '').trim().replace(/\s+/g, ' ');
       if (!nombre) throw new Error('Escribe el nombre');
       if (nombre.length > 40) throw new Error('El nombre es muy largo');

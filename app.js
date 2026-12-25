@@ -1816,7 +1816,13 @@ function guardarAdminLocal(tipo, it, original) {
   const sedes = d.sedes.map(x => x.nombre);
   const idDesde = (nombre, ids) => { const b = sinTildes(nombre).replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '') || 'item'; let id = b, n = 2; while (ids.indexOf(id) >= 0) id = b + '_' + (n++); return id; };
   const textoSedes = v => { const t = String(v || '').trim(); if (!t || sinTildes(t) === 'todas') return 'todas'; const ok = t.split(',').map(x => sedes.find(sd => mismaSede(sd, x))).filter(Boolean); if (!ok.length) throw new Error('Elige al menos un lugar'); return ok.join(', '); };
-  if (tipo === 'usuario') {
+  if (tipo === 'usuario' && it.eliminar) {
+    const orig = d.usuarios.find(u => u.nombre === original);
+    if (!orig) throw new Error('No se encontró ese usuario');
+    if (orig.nombre === S.user.nombre) throw new Error('No puedes eliminarte a ti mismo');
+    if (orig.activo && orig.rol === 'admin' && !d.usuarios.some(u => u !== orig && u.activo && u.rol === 'admin')) throw new Error('Tiene que quedar al menos un administrador activo');
+    d.usuarios = d.usuarios.filter(u => u !== orig);
+  } else if (tipo === 'usuario') {
     const nombre = String(it.nombre || '').trim().replace(/\s+/g, ' ');
     if (!nombre) throw new Error('Escribe el nombre');
     const orig = original ? d.usuarios.find(u => u.nombre === original) : null;
@@ -1872,7 +1878,7 @@ async function guardarAdmin(tipo, item, original) {
     } else if (tipo === 'usuario' && original === S.user.nombre && item.pin) { S.user.pin = item.pin; LS.set('pa_user', S.user); }
     a.cfg = cfgDesde(a.datos);
     a.edit = null;
-    toast('Guardado. Los teléfonos lo toman en la próxima sincronización.', 'ok');
+    toast(item && item.eliminar ? 'Usuario eliminado.' : 'Guardado. Los teléfonos lo toman en la próxima sincronización.', 'ok');
     refrescarConfig();
   } catch (e) { toast(e.message, 'err'); }
   a.guardando = false; renderTab(); renderHeader();
@@ -1966,7 +1972,8 @@ function formAdmin() {
       ${chips('rol', [['cajero', 'Trabajador'], ['control', 'Control'], ['adminlugar', 'Administrador de lugar'], ['admin', 'Administrador']], it.rol, 'aset')}
       <p class="ayuda">${it.rol === 'admin' ? 'Ve los tres lugares, los reportes y estos ajustes, y puede reabrir cajas.' : it.rol === 'control' ? 'Solo ve En el agua de su lugar: quién está, con qué color y cuándo sale. No vende ni ve montos.' : it.rol === 'adminlugar' ? 'Solo ve Inventario y Reportes de su lugar. Puede anotar llegadas y conteos, pero no vende ni cambia ajustes.' : 'Solo ve y registra en su lugar.'}</p>
       ${it.rol !== 'admin' ? `<p class="sub-t">Lugar donde trabaja</p>${chips('sede', sedes.map(x => [x, esc(x)]), it.sede, 'aset')}` : ''}
-      ${nuevo ? '' : toggle('activo', it.activo, 'aset', 'Puede entrar', 'Sin acceso')}`;
+      ${nuevo ? '' : toggle('activo', it.activo, 'aset', 'Puede entrar', 'Sin acceso')}
+      ${nuevo || e.original === S.user.nombre ? '' : '<button type="button" class="btn quitar" data-act="aeliminar" data-key="eliminar-usuario">Eliminar usuario</button>'}`;
   } else if (e.tipo === 'sede') {
     titulo = nuevo ? 'Nuevo lugar' : esc(e.original);
     cuerpo = `${nuevo ? campo('nombre', 'Nombre del lugar', 'autocapitalize="words" maxlength="40"') + '<p class="ayuda">El nombre no se puede cambiar después, porque las cajas quedan guardadas con él.</p>' : ''}
@@ -2200,6 +2207,15 @@ const ACT = {
     verReporte();
   },
   'ver-reporte': verReporte,
+  async aeliminar() {
+    const e = S.adm.edit; if (!e || e.tipo !== 'usuario' || !e.original || S.confirmando) return;
+    const ok = await hojaConfirmar({
+      titulo: '¿Eliminar a ' + esc(e.original) + '?',
+      cuerpo: '<p class="cf-nota">Deja de aparecer en la app y ya no puede entrar. Las ventas que hizo quedan guardadas con su nombre. No se puede deshacer: si vuelve, hay que crearlo de nuevo.</p>',
+      si: 'Sí, eliminar', no: 'No', peligro: true
+    });
+    if (ok) guardarAdmin('usuario', { eliminar: true }, e.original);
+  },
   aver(v) { S.adm.ver = Object.assign({}, S.adm.ver, { [v]: !(S.adm.ver || {})[v] }); renderTab(); },
   compartir,
   'probar-alerta'() {
