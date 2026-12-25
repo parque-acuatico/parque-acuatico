@@ -1844,6 +1844,11 @@ function guardarAdminLocal(tipo, it, original) {
     const activo = it.activo !== false;
     if (!activo && !d.sedes.filter(x => x !== orig && x.activo).length) throw new Error('Tiene que quedar al menos un lugar activo');
     if (orig) orig.activo = activo; else { d.sedes.push({ nombre, activo, orden: d.sedes.length + 1 }); }
+  } else if ((tipo === 'entrada' || tipo === 'producto') && it.eliminar) {
+    const lista = tipo === 'entrada' ? d.entradas : d.productos;
+    if (!lista.some(x => x.id === original)) throw new Error('No se encontró');
+    if (tipo === 'entrada' && lista.length <= 1) throw new Error('Tiene que quedar al menos una entrada');
+    if (tipo === 'entrada') d.entradas = lista.filter(x => x.id !== original); else d.productos = lista.filter(x => x.id !== original);
   } else if (tipo === 'entrada' || tipo === 'producto') {
     const lista = tipo === 'entrada' ? d.entradas : d.productos;
     const orig = original ? lista.find(x => x.id === original) : null;
@@ -1878,7 +1883,7 @@ async function guardarAdmin(tipo, item, original) {
     } else if (tipo === 'usuario' && original === S.user.nombre && item.pin) { S.user.pin = item.pin; LS.set('pa_user', S.user); }
     a.cfg = cfgDesde(a.datos);
     a.edit = null;
-    toast(item && item.eliminar ? 'Usuario eliminado.' : 'Guardado. Los teléfonos lo toman en la próxima sincronización.', 'ok');
+    toast(item && item.eliminar ? 'Eliminado.' : 'Guardado. Los teléfonos lo toman en la próxima sincronización.', 'ok');
     refrescarConfig();
   } catch (e) { toast(e.message, 'err'); }
   a.guardando = false; renderTab(); renderHeader();
@@ -1995,14 +2000,16 @@ function formAdmin() {
       <label class="lbl" for="af-colorotro">Otro color</label>
       <input id="af-colorotro" class="inp" data-afield="color" value="${esc(it.color && cols.indexOf(it.color) < 0 ? it.color : '')}" placeholder="Ej: Celeste flúor" autocomplete="off">
       ${elegirSedes()}
-      ${nuevo ? '' : toggle('activo', it.activo, 'aset', 'Se vende', 'No se vende')}`;
+      ${nuevo ? '' : toggle('activo', it.activo, 'aset', 'Se vende', 'No se vende')}
+      ${nuevo ? '' : '<button type="button" class="btn quitar" data-act="aeliminar" data-key="eliminar-item">Eliminar ' + (e.tipo === 'entrada' ? 'entrada' : 'producto') + '</button>'}`;
   } else if (e.tipo === 'producto') {
     titulo = nuevo ? 'Nuevo producto' : 'Editar ' + esc(it.nombre || '');
     cuerpo = `${campo('nombre', 'Nombre', 'maxlength="40"')}
       ${campo('precio', 'Precio', 'inputmode="numeric" placeholder="$0"')}
       ${campo('aviso_bajo', 'Avisar cuando queden', 'inputmode="numeric"')}
       ${elegirSedes()}
-      ${nuevo ? '' : toggle('activo', it.activo, 'aset', 'Se vende', 'No se vende')}`;
+      ${nuevo ? '' : toggle('activo', it.activo, 'aset', 'Se vende', 'No se vende')}
+      ${nuevo ? '' : '<button type="button" class="btn quitar" data-act="aeliminar" data-key="eliminar-item">Eliminar ' + (e.tipo === 'entrada' ? 'entrada' : 'producto') + '</button>'}`;
   }
   return `<div class="adm-form" data-key="form-${e.tipo}-${esc(e.original || 'nuevo')}">
     <h3>${titulo}</h3>${cuerpo}
@@ -2208,13 +2215,16 @@ const ACT = {
   },
   'ver-reporte': verReporte,
   async aeliminar() {
-    const e = S.adm.edit; if (!e || e.tipo !== 'usuario' || !e.original || S.confirmando) return;
+    const e = S.adm.edit; if (!e || !e.original || S.confirmando || ['usuario', 'entrada', 'producto'].indexOf(e.tipo) < 0) return;
+    const usr = e.tipo === 'usuario';
+    const nombre = usr ? e.original : ((e.tipo === 'entrada' ? S.adm.datos.entradas : S.adm.datos.productos).find(x => x.id === e.original) || {}).nombre || e.original;
     const ok = await hojaConfirmar({
-      titulo: '¿Eliminar a ' + esc(e.original) + '?',
-      cuerpo: '<p class="cf-nota">Deja de aparecer en la app y ya no puede entrar. Las ventas que hizo quedan guardadas con su nombre. No se puede deshacer: si vuelve, hay que crearlo de nuevo.</p>',
+      titulo: '¿Eliminar ' + (usr ? 'a ' : '') + esc(nombre) + '?',
+      cuerpo: '<p class="cf-nota">' + (usr ? 'Deja de aparecer en la app y ya no puede entrar. Las ventas que hizo quedan guardadas con su nombre.'
+        : 'Deja de aparecer al vender y en esta lista. Las ventas que ya se hicieron quedan guardadas con su nombre y precio.') + ' No se puede deshacer: si se necesita de nuevo, hay que crearlo otra vez.</p>',
       si: 'Sí, eliminar', no: 'No', peligro: true
     });
-    if (ok) guardarAdmin('usuario', { eliminar: true }, e.original);
+    if (ok) guardarAdmin(e.tipo, { eliminar: true }, e.original);
   },
   aver(v) { S.adm.ver = Object.assign({}, S.adm.ver, { [v]: !(S.adm.ver || {})[v] }); renderTab(); },
   compartir,

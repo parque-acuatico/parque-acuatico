@@ -670,6 +670,15 @@ function guardarAdmin(user, tipo, it, original) {
       const orden = it.orden != null && it.orden !== '' ? Number(it.orden) || 0 : (orig ? Number(orig.orden) || 0 : sedes.length + 1);
       upsertFila('Sedes', o => mismaSede(o.nombre, nombre), { nombre, activo: activo ? 'si' : 'no', orden });
       id = nombre; detalle = (orig ? '' : 'nuevo; ') + (activo ? 'activo' : 'desactivado');
+    } else if ((tipo === 'entrada' || tipo === 'producto') && it && it.eliminar) {
+      // Eliminar de verdad: deja de aparecer en Ajustes y al vender. Las ventas ya hechas guardan su nombre y precio.
+      const hoja = tipo === 'entrada' ? 'Entradas' : 'Productos';
+      const filas = leer(hoja).filter(x => String(x.id).trim());
+      const orig = filas.filter(x => String(x.id).trim() === String(original || '').trim())[0];
+      if (!orig) throw new Error('No se encontró');
+      if (tipo === 'entrada' && filas.length <= 1) throw new Error('Tiene que quedar al menos una entrada');
+      borrarFila(hoja, o => String(o.id).trim() === String(orig.id).trim());
+      id = String(orig.id).trim(); detalle = 'eliminado: ' + String(orig.nombre || '').trim();
     } else if (tipo === 'entrada' || tipo === 'producto') {
       const hoja = tipo === 'entrada' ? 'Entradas' : 'Productos';
       const filas = leer(hoja).filter(x => String(x.id).trim());
