@@ -1709,7 +1709,8 @@ function vistaCaja() {
   }).join('') : '';
 
   // El total del día solo lo ve un administrador
-  return `${esAdmin() ? `<section class="total-dia" data-key="total">
+  const faltaScript = adm && !pp && !DEMO && !cerradaC(cierreLugar()) && S.syncState !== 'offline';
+  return `${faltaScript ? '<p class="aviso-dia" data-key="falta-script">Todavía hay una sola caja para todo el lugar: falta actualizar el Apps Script con la versión nueva (Implementar → Gestionar implementaciones → Nueva versión). Después, cierren y vuelvan a abrir la app.</p>' : ''}${esAdmin() ? `<section class="total-dia" data-key="total">
     <small>Total del día · ${esc(S.sede)}</small>
     <b class="t-num">${cnt(R.recaudado)}</b>
     ${R.devol ? `<small class="t-nota">Ya descontadas devoluciones por ${fmt(R.devol)}</small>` : ''}
