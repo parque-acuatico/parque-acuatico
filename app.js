@@ -1528,7 +1528,7 @@ function vistaGrupos() {
   return `${probar}<section class="cifras" data-key="cifras">
       ${esHoy ? `<div class="c-agua"><b>${cnt(enAgua, 'n')}</b><small>${enAgua === 1 ? 'persona' : 'personas'} en el agua</small></div>` : ''}
       ${ctrl ? `<div><b>${cnt(prox.reduce((s, t) => s + t.cant, 0), 'n')}</b><small>por entrar</small></div>` : `<div><b>${cnt(R.ventas, 'n')}</b><small>${R.ventas === 1 ? 'venta' : 'ventas'} · ${plural(R.pulseras, 'pulsera', 'pulseras')}</small></div>
-      <div><b>${cnt(R.recaudado)}</b><small>recaudado</small></div>`}
+      ${esAdmin() ? `<div><b>${cnt(R.recaudado)}</b><small>recaudado</small></div>` : ''}`}
     </section>
     ${bloque('En el agua', agua.length, agua.map(tarjetaTurno).join(''), 'b-agua')}
     ${bloque('Por entrar', prox.length, prox.map(tarjetaTurno).join(''), 'b-prox')}
