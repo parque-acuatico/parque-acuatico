@@ -1704,8 +1704,16 @@ function vistaCaja() {
   const maquina = cerrado ? (Cv.debitoMaquina === '' || Cv.debitoMaquina == null ? null : +Cv.debitoMaquina) : enteroDe(S.cform.debito);
   const cajas = pp && adm ? personasDelDia().map(p => {
     const Rp = resumenDe(p), cp = cajaDe(p), ce = cerradaC(cp);
-    const dif = ce && cp.efectivoContado !== '' && cp.efectivoContado != null ? +cp.efectivoContado - Rp.efectivoEsperado : null;
-    return `<div class="fila caja-p" data-key="cp-${esc(p)}"><span><b>${esc(p)}</b><small>${plural(Rp.ventas, 'venta', 'ventas')} · efectivo que debe haber ${fmt(Rp.efectivoEsperado)}${ce ? ' · cerró a las ' + esc(horaDe(cp.cerradoEn)) + (dif != null ? ' · contó ' + fmt(+cp.efectivoContado) : ' · sin contar') : ' · caja abierta'}</small>${dif != null ? difTexto(dif) : ''}</span>${ce ? `<button type="button" class="btn mini" data-act="reabrir" data-v="${esc(p)}">Reabrir</button>` : ''}</div>`;
+    const num = v => v === '' || v == null ? null : +v;
+    const ef = ce ? num(cp.efectivoContado) : null, mq = ce ? num(cp.debitoMaquina) : null;
+    const estado = ce ? 'Cerró a las ' + esc(horaDe(cp.cerradoEn)) : (cp && cp.estado === 'reabierta' ? 'Reabierta, falta que vuelva a cerrar' : 'Caja abierta, todavía no cuadra');
+    const linea = (txt, sist, cont, a, b) => `<div class="cp-l"><span>${txt}</span><span>${a} ${fmt(sist)}${ce ? ' · ' + b + ' ' + (cont == null ? 'no ingresado' : fmt(cont)) : ''}</span>${ce && cont != null ? difTexto(cont - sist) : ''}</div>`;
+    return `<div class="caja-p" data-key="cp-${esc(p)}">
+      <div class="cp-h"><b>${esc(p)}</b><small>${plural(Rp.ventas, 'venta', 'ventas')} · ${estado}</small></div>
+      ${linea('Efectivo', Rp.efectivoEsperado, ef, 'debía haber', 'contó')}
+      ${Rp.debito || mq ? linea('Débito', Rp.debito, mq, 'según app', 'máquina') : ''}
+      ${ce ? `<button type="button" class="btn mini" data-act="reabrir" data-v="${esc(p)}">Reabrir caja de ${esc(p)}</button>` : ''}
+    </div>`;
   }).join('') : '';
 
   // El total del día solo lo ve un administrador
@@ -1753,7 +1761,7 @@ function vistaCaja() {
 
   ${pp && adm ? `<section class="card" data-key="cajas"><h2 class="card-h">Cajas del día</h2>
     ${cajas || '<p class="muted" data-key="sin-cajas">Todavía nadie registra ventas hoy.</p>'}
-    <p class="ayuda">Cada persona cuenta y cierra su propia caja, aunque estén en el mismo lugar.</p>
+    <p class="ayuda">Cada persona cuenta y cierra su propia caja. Aquí ves el cuadre que hizo cada persona; si alguien se equivocó, reabre su caja para que vuelva a contar.</p>
   </section>` : ''}
 
   ${conMiCaja ? `<section class="card cuadre" data-key="cuadre">

@@ -590,7 +590,12 @@ main { max-width: 720px; margin: 0 auto; padding: 8px 16px 16px; }
 .adm-ver { display: block; margin: 6px auto 0; font-size: 15px; }
 
 /* cajas por persona */
-.caja-p { align-items: center; }
-.caja-p span { flex: 1; }
-.caja-p .dif { display: inline-block; margin-top: 4px; }
+.caja-p { padding: 12px 0; border-bottom: 1px dashed var(--linea, rgba(0,0,0,.12)); }
+.caja-p:last-of-type { border-bottom: 0; }
+.cp-h { display: flex; flex-direction: column; margin-bottom: 6px; }
+.cp-h small { opacity: .75; }
+.cp-l { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; font-size: 14px; padding: 3px 0; }
+.cp-l > span:first-child { font-weight: 600; min-width: 64px; }
+.cp-l .dif { margin-left: auto; }
+.caja-p .btn.mini { margin-top: 8px; }
 .btn.mini { width: auto; min-height: 38px; padding: 0 14px; margin: 0; font-size: 14px; flex: none; }
