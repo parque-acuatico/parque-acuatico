@@ -240,6 +240,8 @@ const S = {
   filtroPersona: '',
   sedeMenu: false,
   servidorViejo: false,
+  apiServ: LS.get('pa_api', 0),
+  cierres: [],
   syncState: DEMO ? 'demo' : 'idle', syncError: '', syncing: false,
   alertas: [], sonidoTimer: null, sonidoHasta: 0,
   wl: null, wlPidiendo: false
@@ -289,12 +291,12 @@ function previoLocal() {
 function loadDay() {
   const d = LS.get(dayKey(S.fecha), {}) || {};
   S.registros = d.registros || []; S.gastos = d.gastos || []; S.inventario = d.inventario || [];
-  S.cierre = d.cierre || null;
+  S.cierres = d.cierres || (d.cierre ? [d.cierre] : []);
   S.stockPrevio = (!DEMO && d.stockPrevio) ? d.stockPrevio : previoLocal();
   S.cform = { efectivo: '', debito: '' };
 }
 function saveDay() {
-  LS.set(dayKey(S.fecha), { registros: S.registros, gastos: S.gastos, inventario: S.inventario, cierre: S.cierre, stockPrevio: DEMO ? null : S.stockPrevio });
+  LS.set(dayKey(S.fecha), { registros: S.registros, gastos: S.gastos, inventario: S.inventario, cierres: S.cierres, stockPrevio: DEMO ? null : S.stockPrevio });
 }
 function stockHoy() { return Calc.stockDia(idsInventario(), S.stockPrevio, S.inventario, S.registros); }
 const getQueue = () => LS.get('pa_queue', []);
@@ -315,7 +317,7 @@ function guardarLocal(kind, obj) {
   if (kind === 'registro') S.registros = upsertArr(S.registros, obj);
   else if (kind === 'gasto') S.gastos = upsertArr(S.gastos, obj);
   else if (kind === 'inventario') S.inventario = upsertArr(S.inventario, obj);
-  else if (kind === 'cierre') S.cierre = obj;
+  else if (kind === 'cierre') S.cierres = conCierre(S.cierres, obj);
   saveDay();
   if (!DEMO) { enqueue(kind, obj); sync(); }
 }
@@ -372,14 +374,15 @@ async function sync() {
     const d = await api('getDay', { fecha, sede });
     aplicarConfig(d.config);
     if (fecha === S.fecha && mismaSede(sede, S.sede)) {
-      let regs = d.registros || [], gas = d.gastos || [], inv = d.inventario || [], cierre = d.cierre || null;
+      let regs = d.registros || [], gas = d.gastos || [], inv = d.inventario || [], cierres = d.cierres || (d.cierre ? [d.cierre] : []);
+      S.apiServ = +d.apiVersion || 0; LS.set('pa_api', S.apiServ);
       getQueue().filter(o => o.fecha === fecha && mismaSede(o.data.sede, sede)).forEach(o => {
         if (o.kind === 'registro') regs = upsertArr(regs, o.data);
         else if (o.kind === 'gasto') gas = upsertArr(gas, o.data);
         else if (o.kind === 'inventario') inv = upsertArr(inv, o.data);
-        else if (o.kind === 'cierre') cierre = Object.assign({}, cierre || {}, o.data);
+        else if (o.kind === 'cierre') cierres = conCierre(cierres, Object.assign({}, cierres.find(c => personaDe(c) === personaDe(o.data)) || {}, o.data));
       });
-      S.registros = regs; S.gastos = gas; S.inventario = inv; S.cierre = cierre;
+      S.registros = regs; S.gastos = gas; S.inventario = inv; S.cierres = cierres;
       if (d.stockPrevio) S.stockPrevio = d.stockPrevio;
       saveDay();
     }
@@ -632,11 +635,31 @@ function productosDelCarrito() {
 }
 function totalCarrito() { return Calc.totalVenta({ lineas: lineasDelCarrito(), productos: productosDelCarrito() }); }
 
-function diaCerrado() { return !!S.cierre && S.cierre.estado !== 'reabierta' && !!S.cierre.cerradoEn; }
-function bloqueado() {
+/* Cajas: cada persona tiene su propia caja y la cierra ella (persona = su nombre), aunque estén en el mismo lugar.
+   Un cierre sin persona es el de todo el lugar (así eran los días antes de este cambio). */
+const personaDe = c => String((c && c.persona) || '').trim();
+const cerradaC = c => !!c && c.estado !== 'reabierta' && !!c.cerradoEn;
+function conCierre(lista, obj) { const p = personaDe(obj); obj.persona = p; return (lista || []).filter(c => personaDe(c) !== p).concat([obj]); }
+function cierreLugar() { return S.cierres.find(c => !personaDe(c)) || null; }
+function cajaDe(p) { return S.cierres.find(c => personaDe(c) === p) || null; }
+// Cajas por persona: en la práctica siempre; en la real cuando el Apps Script ya está actualizado
+function porPersona() { return (DEMO || (+S.apiServ || 0) >= 8) && !cerradaC(cierreLugar()); }
+function resumenDe(p) { return Calc.resumen(S.registros.filter(r => String(r.creadoPor || '').trim() === p), S.gastos.filter(g => String(g.creadoPor || '').trim() === p), S.config); }
+function miCierre() { return porPersona() ? cajaDe(S.user.nombre) : cierreLugar(); }
+function diaCerrado() { return cerradaC(cierreLugar()) || (porPersona() && cerradaC(cajaDe(S.user.nombre))); }
+function personasDelDia() {
+  const ps = [];
+  S.registros.concat(S.gastos).forEach(x => { const p = String(x.creadoPor || '').trim(); if (p && ps.indexOf(p) < 0) ps.push(p); });
+  S.cierres.forEach(c => { const p = personaDe(c); if (p && ps.indexOf(p) < 0) ps.push(p); });
+  return ps;
+}
+function bloqueado(dueno, soloLugar) {
   if (S.servidorViejo) { toast('Falta actualizar el Apps Script de la planilla. Avisa al administrador.', 'err'); return true; }
-  if (!diaCerrado()) return false;
-  toast('La caja de este día está cerrada. No se pueden hacer cambios.', 'err');
+  if (cerradaC(cierreLugar())) { toast('La caja de este día está cerrada. No se pueden hacer cambios.', 'err'); return true; }
+  if (soloLugar || !porPersona()) return false;
+  const p = String(dueno || S.user.nombre).trim();
+  if (!cerradaC(cajaDe(p))) return false;
+  toast(p === S.user.nombre ? 'Tu caja de este día está cerrada. No se pueden hacer cambios.' : 'La caja de ' + p + ' está cerrada. Un administrador puede reabrirla en la pestaña Caja.', 'err');
   return true;
 }
 
@@ -673,7 +696,9 @@ function detalleVenta(rec, extra) {
 }
 
 async function guardarVenta() {
-  if (S.confirmando || bloqueado()) return;
+  const previo = S.editId ? S.registros.find(x => x.id === S.editId) : null;
+  const dueno = previo ? previo.creadoPor : '';
+  if (S.confirmando || bloqueado(dueno)) return;
   const f = S.venta;
   const lineas = lineasDelCarrito();
   const productos = productosDelCarrito();
@@ -711,7 +736,7 @@ async function guardarVenta() {
     cuerpo: detalleVenta(rec, pul ? `<p class="cf-nota">Entregar: <b>${esc(pul)}</b></p>` : ''),
     si: prev ? 'Sí, guardar' : 'Sí, anotar', no: 'Revisar'
   });
-  if (!ok || bloqueado()) return;
+  if (!ok || bloqueado(dueno)) return;
   guardarLocal('registro', rec);
   const entrega = lineas.length ? ' · entrega ' + resumenPulseras(lineas) : '';
   toast(prev ? 'Cambios guardados' : rec.nombre + entrega + ' · ' + fmt(rec.total), 'ok');
@@ -736,8 +761,8 @@ function avisarStockBajo(v) {
 }
 
 async function cambiarEstado(id, estado, rotas) {
-  if (S.confirmando || bloqueado()) return;
   const r = S.registros.find(x => x.id === id); if (!r) return;
+  if (S.confirmando || bloqueado(r.creadoPor)) return;
   const conPulseras = Calc.lineasDe(r).some(l => l.color);
   // Con pulseras se pregunta qué pasó con ellas (ver panel en Vender); sin pulseras basta confirmar.
   if (estado === 'anulado' && conPulseras && rotas == null) { S.venta.abrir = 'anular'; renderTab(); setTimeout(() => { const el = document.querySelector('[data-key=anular-panel]'); if (el && el.scrollIntoView) el.scrollIntoView({ block: 'center', behavior: REDUCE ? 'auto' : 'smooth' }); }, 30); return; }
@@ -747,7 +772,7 @@ async function cambiarEstado(id, estado, rotas) {
     cuerpo: detalleVenta(r, `<p class="cf-nota">${anula ? 'No se cobra y queda registrado quién la anuló.' + (conPulseras ? (rotas ? ' Las pulseras se descuentan como <b>rotas</b>.' : ' Las pulseras <b>vuelven al stock</b>.') : '') : 'Vuelve a contar en la caja.'}</p>`),
     si: anula ? 'Sí, anular' : 'Sí, restaurar', no: 'No', peligro: anula
   });
-  if (!ok || bloqueado()) return;
+  if (!ok || bloqueado(r.creadoPor)) return;
   const lineas = Calc.lineasDe(r).map(l => { const x = Object.assign({}, l); delete x.rota; if (estado === 'anulado' && rotas && x.color) x.rota = true; return x; });
   guardarLocal('registro', Object.assign({}, r, { estado, lineas, editadoPor: S.user.nombre, editadoEn: nowLocal() }));
   toast(estado !== 'anulado' ? 'Venta restaurada' : rotas ? 'Venta anulada: sin cobro, pulseras descontadas como rotas' : 'Venta anulada: las pulseras vuelven al stock', 'ok');
@@ -761,7 +786,7 @@ const TIPOS_MOV = [
   ['conteo', 'Contar ahora', '¿Cuántas hay ahora?']
 ];
 function guardarMovimiento() {
-  if (bloqueado()) return;
+  if (bloqueado('', true)) return;
   const f = S.iform;
   const id = f.producto || idsInventario()[0];
   const cant = enteroDe(f.cantidad);
@@ -793,9 +818,9 @@ function guardarMovimiento() {
   renderTab();
 }
 async function anularMovimiento(id) {
-  if (S.confirmando || bloqueado()) return;
+  if (S.confirmando || bloqueado('', true)) return;
   const m = S.inventario.find(x => x.id === id); if (!m) return;
-  if (!await hojaConfirmar({ titulo: '¿Anular este movimiento de inventario?', cuerpo: `<ul class="cf-lista">${cfFila(esc(nombreItem(m.producto)), (m.tipo === 'ajuste' && m.cantidad > 0 ? '+' : '') + m.cantidad)}</ul>`, si: 'Sí, anular', no: 'No', peligro: true }) || bloqueado()) return;
+  if (!await hojaConfirmar({ titulo: '¿Anular este movimiento de inventario?', cuerpo: `<ul class="cf-lista">${cfFila(esc(nombreItem(m.producto)), (m.tipo === 'ajuste' && m.cantidad > 0 ? '+' : '') + m.cantidad)}</ul>`, si: 'Sí, anular', no: 'No', peligro: true }) || bloqueado('', true)) return;
   guardarLocal('inventario', Object.assign({}, m, { estado: 'anulado', editadoPor: S.user.nombre, editadoEn: nowLocal() }));
   renderTab();
 }
@@ -816,9 +841,9 @@ function agregarGasto() {
   toast('Gasto anotado'); renderTab();
 }
 async function anularGasto(id) {
-  if (S.confirmando || bloqueado()) return;
   const g = S.gastos.find(x => x.id === id); if (!g) return;
-  if (!await hojaConfirmar({ titulo: '¿Anular este gasto?', cuerpo: `<ul class="cf-lista">${cfFila(esc(g.concepto), fmt(g.monto))}</ul>`, si: 'Sí, anular', no: 'No', peligro: true }) || bloqueado()) return;
+  if (S.confirmando || bloqueado(g.creadoPor)) return;
+  if (!await hojaConfirmar({ titulo: '¿Anular este gasto?', cuerpo: `<ul class="cf-lista">${cfFila(esc(g.concepto), fmt(g.monto))}</ul>`, si: 'Sí, anular', no: 'No', peligro: true }) || bloqueado(g.creadoPor)) return;
   guardarLocal('gasto', Object.assign({}, g, { estado: 'anulado', editadoPor: S.user.nombre, editadoEn: nowLocal() }));
   renderTab();
 }
@@ -827,21 +852,28 @@ function ordenColores(cols) {
   return cols.slice().sort((a, b) => o(a) - o(b));
 }
 function textoPorColor(R) { return Object.keys(R.porColor).map(c => c + ' ' + R.porColor[c].cant + (R.porColor[c].rotas ? ' (+' + R.porColor[c].rotas + ' rotas)' : '')).join(' · '); }
-function cerrarCaja() {
-  if (bloqueado()) return;
-  const R = Calc.resumen(S.registros, S.gastos, S.config);
-  if (!R.ventas) return toast('No hay ventas registradas este día', 'err');
+async function cerrarCaja() {
+  if (S.confirmando || bloqueado()) return;
+  const pp = porPersona(), prevC = miCierre();
+  const R = pp ? resumenDe(S.user.nombre) : Calc.resumen(S.registros, S.gastos, S.config);
+  if (!R.ventas && !R.listaGastos.length) return toast(pp ? 'No tienes ventas registradas este día' : 'No hay ventas registradas este día', 'err');
   const contado = enteroDe(S.cform.efectivo), maquina = enteroDe(S.cform.debito);
   const activos = turnosActivos().length;
-  let msg = '¿Cerrar la caja de ' + S.sede + ' del ' + fechaLarga(S.fecha) + '?\n\nTotal: ' + fmt(R.recaudado) + '\nNeto: ' + fmt(R.neto);
-  if (contado == null) msg += '\n\nNo ingresaste el efectivo contado: el cierre queda sin cuadre.';
-  else msg += '\nEfectivo contado: ' + fmt(contado) + ' (diferencia ' + fmt(contado - R.efectivoEsperado) + ')';
-  if (activos) msg += '\n\nOjo: todavía hay ' + activos + ' grupo(s) en el agua.';
-  msg += '\n\nDespués de cerrar no se pueden agregar ni cambiar ventas de este día.';
-  if (!confirm(msg)) return;
+  const ok = await hojaConfirmar({
+    titulo: pp ? '¿Cerrar tu caja?' : '¿Cerrar la caja de ' + esc(S.sede) + '?',
+    cuerpo: `<ul class="cf-lista">
+      ${cfFila('Efectivo que debe haber', fmt(R.efectivoEsperado))}
+      ${cfFila('Efectivo contado', contado == null ? 'No ingresado' : fmt(contado) + ' <small>' + (contado - R.efectivoEsperado === 0 ? 'cuadra' : (contado > R.efectivoEsperado ? 'sobran ' : 'faltan ') + fmt(Math.abs(contado - R.efectivoEsperado))) + '</small>')}
+      ${cfFila('Débito según la app', fmt(R.debito))}
+      ${maquina != null ? cfFila('Total de la máquina', fmt(maquina)) : ''}
+    </ul>
+    <p class="cf-nota">${contado == null ? 'No escribiste el efectivo contado: el cierre queda sin cuadre. ' : ''}${activos && !pp ? 'Ojo: todavía hay ' + activos + ' grupo(s) en el agua. ' : ''}${pp ? 'Después de cerrar ya no puedes vender ni cambiar tus ventas de hoy. Las demás personas siguen con su propia caja.' : 'Después de cerrar no se pueden agregar ni cambiar ventas de este día.'}</p>`,
+    si: pp ? 'Sí, cerrar mi caja' : 'Sí, cerrar', no: 'Volver'
+  });
+  if (!ok || bloqueado()) return;
   const st = stockHoy();
-  guardarLocal('cierre', Object.assign({}, S.cierre || {}, {
-    fecha: S.fecha, estado: 'cerrada', cerradoPor: S.user.nombre, cerradoEn: nowLocal(),
+  guardarLocal('cierre', Object.assign({}, prevC || {}, {
+    fecha: S.fecha, persona: pp ? S.user.nombre : '', estado: 'cerrada', cerradoPor: S.user.nombre, cerradoEn: nowLocal(),
     totalBruto: R.bruto, devoluciones: R.devol, gastos: R.totalGastos, neto: R.neto,
     efectivoCaja: R.efectivoEsperado, debitoPendiente: 0,
     efectivo: R.efectivo, debito: R.debito, transferencias: R.transferencia ? fmt(R.transferencia) : '',
@@ -854,22 +886,33 @@ function cerrarCaja() {
     difEfectivo: contado == null ? '' : contado - R.efectivoEsperado, difDebito: maquina == null ? '' : maquina - R.debito,
     detalle: JSON.stringify({ porMedio: R.porMedio, porEntrada: R.porEntrada, porColor: R.porColor, porProducto: R.porProducto })
   }));
-  toast(DEMO ? 'Caja cerrada' : 'Caja cerrada. El archivo del día se está guardando en Drive.', 'ok');
+  toast(DEMO ? (pp ? 'Tu caja quedó cerrada' : 'Caja cerrada') : (pp ? 'Tu caja quedó cerrada. ' : 'Caja cerrada. ') + 'El archivo del día se está guardando en Drive.', 'ok');
   S.editId = null; S.venta = nuevaVenta();
   renderTab();
 }
-function reabrirCaja() {
+async function reabrirCaja(v) {
   if (!esAdmin()) return toast('Solo un administrador puede reabrir la caja', 'err');
-  if (!confirm('¿Reabrir la caja de ' + S.sede + ' del ' + fechaLarga(S.fecha) + '?\nQuedará registrado que la reabriste. Después hay que volver a cerrarla.')) return;
-  guardarLocal('cierre', Object.assign({}, S.cierre, { estado: 'reabierta', reabiertoPor: S.user.nombre, reabiertoEn: nowLocal() }));
-  S.cform = { efectivo: S.cierre.efectivoContado === '' ? '' : String(S.cierre.efectivoContado || ''), debito: S.cierre.debitoMaquina === '' ? '' : String(S.cierre.debitoMaquina || '') };
+  if (S.confirmando) return;
+  const p = String(v || '').trim();
+  const c = p ? cajaDe(p) : cierreLugar(); if (!cerradaC(c)) return;
+  const ok = await hojaConfirmar({
+    titulo: p ? '¿Reabrir la caja de ' + esc(p) + '?' : '¿Reabrir la caja de ' + esc(S.sede) + '?',
+    cuerpo: '<p class="cf-nota">Queda registrado que la reabriste. ' + (p ? 'Después ' + esc(p) + ' tiene que volver a cerrarla.' : 'Después hay que volver a cerrarla.') + '</p>',
+    si: 'Sí, reabrir', no: 'No'
+  });
+  if (!ok) return;
+  guardarLocal('cierre', Object.assign({}, c, { persona: p, estado: 'reabierta', reabiertoPor: S.user.nombre, reabiertoEn: nowLocal() }));
+  if (!p || p === S.user.nombre) S.cform = { efectivo: c.efectivoContado === '' || c.efectivoContado == null ? '' : String(c.efectivoContado), debito: c.debitoMaquina === '' || c.debitoMaquina == null ? '' : String(c.debitoMaquina) };
   toast('Caja reabierta', 'ok'); renderTab();
 }
 function textoResumen() {
-  const R = Calc.resumen(S.registros, S.gastos, S.config);
+  // Con cajas por persona, un trabajador comparte solo su caja; un administrador, todo el lugar
+  const suya = porPersona() && !esAdmin();
+  const R = suya ? resumenDe(S.user.nombre) : Calc.resumen(S.registros, S.gastos, S.config);
+  const C = suya ? cajaDe(S.user.nombre) : cierreLugar();
   const st = stockHoy();
   const L = [];
-  L.push('🌊 ' + S.sede + ' — ' + fechaLarga(S.fecha));
+  L.push('🌊 ' + S.sede + (suya ? ' · caja de ' + S.user.nombre : '') + ' — ' + fechaLarga(S.fecha));
   L.push('Ventas: ' + R.ventas + ' · Pulseras: ' + R.pulseras + (R.gratis ? ' (' + R.gratis + ' gratis)' : '') + (R.rotas ? ' · Rotas por cancelación: ' + R.rotas : ''));
   Object.keys(R.porEntrada).forEach(k => { const e = R.porEntrada[k]; L.push(e.nombre + ': ' + e.cant + (e.gratis ? '' : ' (' + fmt(e.monto) + ')')); });
   Object.keys(R.porProducto).forEach(k => L.push(R.porProducto[k].nombre + ': ' + R.porProducto[k].cant + ' (' + fmt(R.porProducto[k].monto) + ')'));
@@ -882,8 +925,8 @@ function textoResumen() {
   if (R.totalGastos) L.push('Gastos: −' + fmt(R.totalGastos) + ' (' + R.listaGastos.map(g => g.concepto).join(', ') + ')');
   L.push('Neto: ' + fmt(R.neto));
   L.push('Efectivo que debe haber en caja: ' + fmt(R.efectivoEsperado));
-  if (S.cierre && S.cierre.efectivoContado !== '' && S.cierre.efectivoContado != null && diaCerrado())
-    L.push('Efectivo contado: ' + fmt(S.cierre.efectivoContado) + ' (diferencia ' + fmt(S.cierre.difEfectivo) + ')');
+  if (cerradaC(C) && C.efectivoContado !== '' && C.efectivoContado != null)
+    L.push('Efectivo contado: ' + fmt(C.efectivoContado) + ' (diferencia ' + fmt(C.difEfectivo) + ')');
   // El detalle por persona solo va en el resumen de un administrador: un trabajador comparte los totales de su lugar.
   const ps = esAdmin() ? Object.keys(R.porPersona).filter(n => R.porPersona[n].ventas > 0) : [];
   if (ps.length) { L.push(''); ps.forEach(n => L.push(n + ': ' + R.porPersona[n].ventas + ' ventas, ' + fmt(R.porPersona[n].monto) + ' (efectivo ' + fmt(R.porPersona[n].efectivo) + ', débito ' + fmt(R.porPersona[n].debito) + ')')); }
@@ -918,7 +961,7 @@ function reporteLocal(desde, hasta, sedePed) {
       const d = LS.get(dayKey(f, s), {}) || {};
       (d.registros || []).forEach(r => regs.push(r));
       (d.gastos || []).forEach(g => gas.push(g));
-      if (d.cierre) cie.push(Object.assign({ fecha: f, sede: s }, d.cierre));
+      (d.cierres || (d.cierre ? [d.cierre] : [])).forEach(c => cie.push(Object.assign({ fecha: f, sede: s }, c)));
     });
     const r = Calc.resumen(regs, gas, {});
     delete r.listaGastos;
@@ -1192,15 +1235,16 @@ function iconoOla(s) { return `<img src="icon.svg" width="${s}" height="${s}" al
 const inicial = n => esc(String(n || '?').trim().charAt(0).toUpperCase());
 
 function linkArchivo(cls) {
-  const a = S.cierre && S.cierre.archivo;
-  if (a && /^https?:/.test(a)) return `<a class="${cls || 'btn'}" href="${esc(a)}" target="_blank" rel="noopener">${ICON.archivo}<span>Abrir archivo del día</span></a>`;
+  const c = S.cierres.find(x => /^https?:/.test(x.archivo || '')), a = c && c.archivo;
+  if (a) return `<a class="${cls || 'btn'}" href="${esc(a)}" target="_blank" rel="noopener">${ICON.archivo}<span>Abrir archivo del día</span></a>`;
   return '';
 }
 function bannerCerrado() {
   if (!diaCerrado()) return '';
+  const lug = cerradaC(cierreLugar()), c = lug ? cierreLugar() : cajaDe(S.user.nombre);
   return `<div class="cerrado" data-key="cerrado">
     <span class="cerrado-ic">${ICON.lock}</span>
-    <div><b>Caja cerrada</b><small>La cerró ${esc(S.cierre.cerradoPor || '')} a las ${esc(horaDe(S.cierre.cerradoEn))}. Este día ya no acepta cambios.</small></div>
+    <div><b>${lug ? 'Caja cerrada' : 'Tu caja está cerrada'}</b><small>${lug ? 'La cerró ' + esc(c.cerradoPor || '') + ' a las ' + esc(horaDe(c.cerradoEn)) + '. Este día ya no acepta cambios.' : 'La cerraste a las ' + esc(horaDe(c.cerradoEn)) + '. Ya no puedes vender ni cambiar tus ventas de este día.'}</small></div>
     ${linkArchivo('cerrado-link')}
   </div>`;
 }
@@ -1335,8 +1379,8 @@ function vistaVender() {
   if (diaCerrado()) {
     return `<section class="vacio-card" data-key="reg-cerrado">
       <div class="vacio-ic">${ICON.lock}</div>
-      <h2>Este día ya no acepta ventas</h2>
-      <p>La caja de ${esc(S.sede)} ya se cerró. ${S.fecha !== hoy() ? 'Para vender, vuelve al día de hoy.' : 'Si hay que corregir algo, un administrador puede reabrirla desde la pestaña Caja.'}</p>
+      <h2>${cerradaC(cierreLugar()) ? 'Este día ya no acepta ventas' : 'Tu caja está cerrada'}</h2>
+      <p>${cerradaC(cierreLugar()) ? 'La caja de ' + esc(S.sede) + ' ya se cerró.' : 'Ya cerraste tu caja de este día.'} ${S.fecha !== hoy() ? 'Para vender, vuelve al día de hoy.' : 'Si hay que corregir algo, un administrador puede reabrirla desde la pestaña Caja.'}</p>
       ${S.fecha !== hoy() ? '<button class="btn coral" data-act="ir-hoy">Ir a hoy</button>' : '<button class="btn" data-act="tab" data-v="caja">Ver la caja</button>'}
     </section>`;
   }
@@ -1641,16 +1685,28 @@ function difTexto(d) {
   return `<span class="dif ${d > 0 ? 'sobra' : 'falta'}">${d > 0 ? 'Sobran' : 'Faltan'} ${fmt(Math.abs(d))}</span>`;
 }
 function vistaCaja() {
-  const R = Calc.resumen(S.registros, S.gastos, S.config);
+  // Con cajas por persona: cada uno ve y cuadra solo lo que registró; un administrador ve además el lugar completo y las cajas de todos
+  const pp = porPersona(), adm = esAdmin();
+  const Rlugar = Calc.resumen(S.registros, S.gastos, S.config);
+  const Rm = pp ? resumenDe(S.user.nombre) : Rlugar;       // mi caja
+  const R = adm ? Rlugar : Rm;                              // lo que se muestra en Lo vendido, pulseras y gastos
+  const C = miCierre();
   const g = S.gform, c = S.config;
   const cerrado = diaCerrado();
+  const conMiCaja = !pp || !adm || Rm.ventas > 0 || Rm.listaGastos.length > 0 || !!C;
   const st = stockHoy();
   const fila = (l, v, cls, key) => `<div class="fila ${cls || ''}"${key ? ` data-key="${key}"` : ''}><span>${l}</span><b>${v}</b></div>`;
   const medios = c.medios_pago.slice();
   Object.keys(R.porMedio).forEach(m => { if (medios.indexOf(m) < 0) medios.push(m); });
   const suma = medios.reduce((s, m) => s + (R.porMedio[m] || 0), 0);
-  const contado = cerrado ? (S.cierre.efectivoContado === '' || S.cierre.efectivoContado == null ? null : +S.cierre.efectivoContado) : enteroDe(S.cform.efectivo);
-  const maquina = cerrado ? (S.cierre.debitoMaquina === '' || S.cierre.debitoMaquina == null ? null : +S.cierre.debitoMaquina) : enteroDe(S.cform.debito);
+  const Cv = cerradaC(cierreLugar()) ? cierreLugar() : C;   // el cierre que se muestra como cerrado
+  const contado = cerrado ? (Cv.efectivoContado === '' || Cv.efectivoContado == null ? null : +Cv.efectivoContado) : enteroDe(S.cform.efectivo);
+  const maquina = cerrado ? (Cv.debitoMaquina === '' || Cv.debitoMaquina == null ? null : +Cv.debitoMaquina) : enteroDe(S.cform.debito);
+  const cajas = pp && adm ? personasDelDia().map(p => {
+    const Rp = resumenDe(p), cp = cajaDe(p), ce = cerradaC(cp);
+    const dif = ce && cp.efectivoContado !== '' && cp.efectivoContado != null ? +cp.efectivoContado - Rp.efectivoEsperado : null;
+    return `<div class="fila caja-p" data-key="cp-${esc(p)}"><span><b>${esc(p)}</b><small>${plural(Rp.ventas, 'venta', 'ventas')} · efectivo que debe haber ${fmt(Rp.efectivoEsperado)}${ce ? ' · cerró a las ' + esc(horaDe(cp.cerradoEn)) + (dif != null ? ' · contó ' + fmt(+cp.efectivoContado) : ' · sin contar') : ' · caja abierta'}</small>${dif != null ? difTexto(dif) : ''}</span>${ce ? `<button type="button" class="btn mini" data-act="reabrir" data-v="${esc(p)}">Reabrir</button>` : ''}</div>`;
+  }).join('') : '';
 
   // El total del día solo lo ve un administrador
   return `${esAdmin() ? `<section class="total-dia" data-key="total">
@@ -1694,35 +1750,42 @@ function vistaCaja() {
     </div>`}
   </section>
 
-  <section class="card cuadre" data-key="cuadre">
-    <h2 class="card-h">Cuadre de caja</h2>
-    <p class="frase">Neto del día <b>${cnt(R.neto)}</b>${R.totalGastos ? ' (total menos gastos)' : ''}.</p>
+  ${pp && adm ? `<section class="card" data-key="cajas"><h2 class="card-h">Cajas del día</h2>
+    ${cajas || '<p class="muted" data-key="sin-cajas">Todavía nadie registra ventas hoy.</p>'}
+    <p class="ayuda">Cada persona cuenta y cierra su propia caja, aunque estén en el mismo lugar.</p>
+  </section>` : ''}
+
+  ${conMiCaja ? `<section class="card cuadre" data-key="cuadre">
+    <h2 class="card-h">${pp ? 'Cuadre de mi caja' : 'Cuadre de caja'}</h2>
+    <p class="frase">${pp ? 'Lo que registraste tú' : 'Neto del día'} <b>${cnt(Rm.neto)}</b>${Rm.totalGastos ? ' (total menos gastos)' : ''}.</p>
     <div class="cq">
       <div class="cq-fila" data-key="cq-ef">
-        <div><span>Efectivo que debe haber</span><b>${cnt(R.efectivoEsperado)}</b><small>cobrado ${fmt(R.efectivo)}${R.devol ? ' − devoluciones ' + fmt(R.devol) : ''}${R.gastosCaja ? ' − gastos de caja ' + fmt(R.gastosCaja) : ''}</small></div>
-        ${cerrado ? `<div class="cq-in"><span>Contado</span><b>${contado == null ? 'No ingresado' : fmt(contado)}</b>${contado != null ? difTexto(contado - R.efectivoEsperado) : ''}</div>`
-          : `<label class="cq-in"><span>Efectivo contado</span><input class="inp" data-cfield="efectivo" inputmode="numeric" value="${esc(S.cform.efectivo)}" placeholder="$0">${contado != null ? difTexto(contado - R.efectivoEsperado) : ''}</label>`}
+        <div><span>Efectivo que debe haber</span><b>${cnt(Rm.efectivoEsperado)}</b><small>cobrado ${fmt(Rm.efectivo)}${Rm.devol ? ' − devoluciones ' + fmt(Rm.devol) : ''}${Rm.gastosCaja ? ' − gastos de caja ' + fmt(Rm.gastosCaja) : ''}</small></div>
+        ${cerrado ? `<div class="cq-in"><span>Contado</span><b>${contado == null ? 'No ingresado' : fmt(contado)}</b>${contado != null ? difTexto(contado - Rm.efectivoEsperado) : ''}</div>`
+          : `<label class="cq-in"><span>Efectivo contado</span><input class="inp" data-cfield="efectivo" inputmode="numeric" value="${esc(S.cform.efectivo)}" placeholder="$0">${contado != null ? difTexto(contado - Rm.efectivoEsperado) : ''}</label>`}
       </div>
       <div class="cq-fila" data-key="cq-deb">
-        <div><span>Débito según la app</span><b>${cnt(R.debito)}</b><small>suma de las ventas con débito</small></div>
-        ${cerrado ? `<div class="cq-in"><span>Máquina</span><b>${maquina == null ? 'No ingresado' : fmt(maquina)}</b>${maquina != null ? difTexto(maquina - R.debito) : ''}</div>`
-          : `<label class="cq-in"><span>Total de la máquina</span><input class="inp" data-cfield="debito" inputmode="numeric" value="${esc(S.cform.debito)}" placeholder="$0">${maquina != null ? difTexto(maquina - R.debito) : ''}</label>`}
+        <div><span>Débito según la app</span><b>${cnt(Rm.debito)}</b><small>suma de las ventas con débito</small></div>
+        ${cerrado ? `<div class="cq-in"><span>Máquina</span><b>${maquina == null ? 'No ingresado' : fmt(maquina)}</b>${maquina != null ? difTexto(maquina - Rm.debito) : ''}</div>`
+          : `<label class="cq-in"><span>Total de la máquina</span><input class="inp" data-cfield="debito" inputmode="numeric" value="${esc(S.cform.debito)}" placeholder="$0">${maquina != null ? difTexto(maquina - Rm.debito) : ''}</label>`}
       </div>
     </div>
   </section>
 
+  </section>` : ''}
+
   <section class="card cierre ${cerrado ? 'cerrada' : ''}" data-key="cierre">
-    ${cerrado ? `<div class="c-estado"><span class="cerrado-ic">${ICON.lock}</span><div><b>Caja cerrada</b><small>La cerró ${esc(S.cierre.cerradoPor)} a las ${esc(horaDe(S.cierre.cerradoEn))}.</small></div></div>
-      ${+S.cierre.cambiosTardios ? `<p class="ayuda alerta" data-key="tardios">Después del cierre llegaron ${plural(+S.cierre.cambiosTardios, 'registro hecho', 'registros hechos')} sin señal antes de cerrar. Los totales, el cuadre y el archivo del día ya los incluyen.</p>` : ''}
+    ${cerrado ? `<div class="c-estado"><span class="cerrado-ic">${ICON.lock}</span><div><b>${pp ? 'Tu caja está cerrada' : 'Caja cerrada'}</b><small>La cerró ${esc(Cv.cerradoPor)} a las ${esc(horaDe(Cv.cerradoEn))}.</small></div></div>
+      ${+Cv.cambiosTardios ? `<p class="ayuda alerta" data-key="tardios">Después del cierre llegaron ${plural(+Cv.cambiosTardios, 'registro hecho', 'registros hechos')} sin señal antes de cerrar. Los totales, el cuadre y el archivo del día ya los incluyen.</p>` : ''}
       ${linkArchivo('btn')}
-      ${!DEMO && !(S.cierre.archivo) ? '<p class="ayuda" data-key="arch-pend">El archivo del día aparece aquí cuando el cierre llega a la planilla.</p>' : ''}
-      ${S.cierre.archivo && !/^https?:/.test(S.cierre.archivo) ? `<p class="ayuda alerta" data-key="arch-err">${esc(S.cierre.archivo)}</p>` : ''}
+      ${!DEMO && !(Cv.archivo) ? '<p class="ayuda" data-key="arch-pend">El archivo del día aparece aquí cuando el cierre llega a la planilla.</p>' : ''}
+      ${Cv.archivo && !/^https?:/.test(Cv.archivo) ? `<p class="ayuda alerta" data-key="arch-err">${esc(Cv.archivo)}</p>` : ''}
       ${DEMO ? '<p class="ayuda" data-key="arch-demo">En la versión real, aquí aparece el botón para abrir el archivo de este día guardado en Drive.</p>' : ''}`
-    : `${S.cierre && S.cierre.estado === 'reabierta' ? `<p class="ayuda alerta" data-key="reab">La caja fue reabierta por ${esc(S.cierre.reabiertoPor || '')} a las ${esc(horaDe(S.cierre.reabiertoEn))}. Vuelve a cerrarla cuando termines.</p>` : ''}
-      <button class="btn coral big" data-act="cerrar">Cerrar caja del día</button>
-      <p class="ayuda">Cuenta el efectivo y escríbelo arriba antes de cerrar. Al cerrar, el día queda bloqueado y se guarda una planilla con todo en la carpeta de ${esc(S.sede)} del Drive.</p>`}
+    : `${C && C.estado === 'reabierta' ? `<p class="ayuda alerta" data-key="reab">La caja fue reabierta por ${esc(C.reabiertoPor || '')} a las ${esc(horaDe(C.reabiertoEn))}. Vuelve a cerrarla cuando termines.</p>` : ''}
+      ${conMiCaja ? `<button class="btn coral big" data-act="cerrar">${pp ? 'Cerrar mi caja' : 'Cerrar caja del día'}</button>
+      <p class="ayuda">${pp ? 'Cuenta el efectivo de tu caja y escríbelo arriba antes de cerrar. Al cerrar ya no puedes vender ni cambiar tus ventas de hoy; las demás personas siguen con la suya. El día queda guardado en una planilla en la carpeta de ' + esc(S.sede) + ' del Drive.' : 'Cuenta el efectivo y escríbelo arriba antes de cerrar. Al cerrar, el día queda bloqueado y se guarda una planilla con todo en la carpeta de ' + esc(S.sede) + ' del Drive.'}</p>` : linkArchivo('btn')}`}
     <button class="btn" data-act="compartir">${ICON.compartir}<span>Compartir resumen</span></button>
-    ${cerrado && esAdmin() ? '<button class="btn quitar" data-act="reabrir">Reabrir caja (administrador)</button>' : ''}
+    ${cerrado && adm ? `<button class="btn quitar" data-act="reabrir" data-v="${cerradaC(cierreLugar()) ? '' : esc(S.user.nombre)}">Reabrir caja (administrador)</button>` : ''}
   </section>
   ${PRUEBA ? `<section class="prueba-pie" data-key="prueba">
     <p><b>Estás en la versión de prueba.</b> Para ver los días anteriores, toca la fecha de arriba.${esAdmin() ? ' Para cambiar de lugar, toca el nombre del lugar.' : ''}</p>
@@ -1772,7 +1835,7 @@ function vistaReportes() {
       ${d.cierres.length ? d.cierres.map(c => {
         const dif = c.difEfectivo === '' || c.difEfectivo == null ? null : +c.difEfectivo;
         const ok = c.estado !== 'reabierta' && c.cerradoPor;
-        return `<div class="fila cie" data-key="rc-${esc(c.fecha + c.sede)}"><span><b>${esc(fechaLarga(c.fecha))}</b><small>${esc(c.sede)} · ${ok ? 'cerró ' + esc(c.cerradoPor) : 'reabierta'}${dif != null ? ' · ' + (dif === 0 ? 'cuadró' : (dif > 0 ? 'sobraron ' : 'faltaron ') + fmt(Math.abs(dif))) : ''}</small></span><b>${fmt(c.neto)}</b>${c.archivo && /^https?:/.test(c.archivo) ? `<a class="x" href="${esc(c.archivo)}" target="_blank" rel="noopener" aria-label="Abrir archivo del día">${ICON.archivo}</a>` : ''}</div>`;
+        return `<div class="fila cie" data-key="rc-${esc(c.fecha + c.sede + (c.persona || ''))}"><span><b>${esc(fechaLarga(c.fecha))}</b><small>${esc(c.sede)}${c.persona ? ' · caja de ' + esc(c.persona) : ''} · ${ok ? 'cerró ' + esc(c.cerradoPor) : 'reabierta'}${dif != null ? ' · ' + (dif === 0 ? 'cuadró' : (dif > 0 ? 'sobraron ' : 'faltaron ') + fmt(Math.abs(dif))) : ''}</small></span><b>${fmt(c.neto)}</b>${c.archivo && /^https?:/.test(c.archivo) ? `<a class="x" href="${esc(c.archivo)}" target="_blank" rel="noopener" aria-label="Abrir archivo del día">${ICON.archivo}</a>` : ''}</div>`;
       }).join('') : '<p class="muted">No hay cierres en el período.</p>'}
     </section>`;
   }
@@ -2180,8 +2243,8 @@ const ACT = {
   guardar: guardarVenta,
   cancelar() { irA('grupos', () => { S.editId = null; S.venta = nuevaVenta(); }); },
   edit(v) {
-    if (esControl() || bloqueado()) return;
     const r = S.registros.find(x => x.id === v); if (!r) return;
+    if (esControl() || bloqueado(r.creadoPor)) return;
     irA('vender', () => { S.editId = v; S.venta = ventaDesde(r); });
   },
   anular(v) { cambiarEstado(v, 'anulado'); },

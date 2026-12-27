@@ -12,7 +12,7 @@
  *  → Implementar → Administrar implementaciones → lápiz → Versión: Nueva versión → Implementar.
  */
 
-const ESQUEMA_VERSION = '8';
+const ESQUEMA_VERSION = '9';
 
 // IMPORTANTE: las columnas nuevas siempre se agregan AL FINAL para no desordenar los datos existentes.
 const HOJAS = {
@@ -25,7 +25,7 @@ const HOJAS = {
     'debitoPendiente', 'reparto', 'detalle', 'efectivo', 'transferencias', 'debito', 'ventaEntradas',
     'ventaProductos', 'personas', 'productosVendidos', 'stockFinal', 'estado', 'reabiertoPor', 'reabiertoEn',
     'archivo', 'archivoId', 'sede', 'id', 'efectivoContado', 'debitoMaquina', 'difEfectivo', 'difDebito', 'pulserasEntregadas',
-    'cambiosTardios'],
+    'cambiosTardios', 'persona'],
   Historial: ['fechaHora', 'usuario', 'accion', 'id', 'detalle'],
   Sedes: ['nombre', 'activo', 'orden'],
   Entradas: ['id', 'nombre', 'precio', 'minutos', 'color', 'gratis', 'sedes', 'activo', 'orden', 'nota'],
@@ -203,7 +203,7 @@ function manejar(req) {
   const sedes = leerSedes();
   if (a === 'login') {
     const s = resolverSede(user, req.sede, sedes);
-    return { ok: true, apiVersion: 7, usuario: { nombre: user.nombre, rol: user.rol || 'cajero', sede: user.admin ? '' : sedeUsuario(user, sedes) }, sedes, config: leerConfig(s, sedes) };
+    return { ok: true, apiVersion: 8, usuario: { nombre: user.nombre, rol: user.rol || 'cajero', sede: user.admin ? '' : sedeUsuario(user, sedes) }, sedes, config: leerConfig(s, sedes) };
   }
   if (a === 'getDay') {
     const s = resolverSede(user, req.sede, sedes);
@@ -211,9 +211,10 @@ function manejar(req) {
     const config = leerConfig(s, sedes);
     const regs = leer('Registros').filter(r => mismaSede(r.sede, s));
     const movs = leer('Inventario').filter(m => mismaSede(m.sede, s));
-    const cierre = cierreDe(f, s);
+    const cierre = cierreDe(f, s, '');
     return {
-      ok: true, apiVersion: 7, sede: s,
+      ok: true, apiVersion: 8, sede: s,
+      cierres: cierresDe(f, s).map(limpiar),
       registros: regs.filter(r => r.fecha === f).map(limpiar),
       gastos: leer('Gastos').filter(g => g.fecha === f && mismaSede(g.sede, s)).map(limpiar),
       inventario: movs.filter(m => m.fecha === f).map(limpiar),
@@ -359,8 +360,21 @@ function idsInventario(cfg) {
 }
 
 /* ---------------- escritura ---------------- */
-function cierreDe(fecha, sede) {
-  return leer('Cierres').filter(c => c.fecha === String(fecha) && mismaSede(c.sede, sede))[0] || null;
+/* Cajas: cada persona cierra su propia caja (persona = su nombre). Una fila sin persona es el cierre de todo el lugar
+   (así funcionaba antes y sigue valiendo para los días viejos). */
+function cierresDe(fecha, sede) {
+  return leer('Cierres').filter(c => c.fecha === String(fecha) && mismaSede(c.sede, sede));
+}
+function cierreDe(fecha, sede, persona) {
+  const p = String(persona || '').trim();
+  return cierresDe(fecha, sede).filter(c => String(c.persona || '').trim() === p)[0] || null;
+}
+function idCierre(fecha, sede, persona) { return fecha + '|' + sede + (persona ? '|' + persona : ''); }
+/** Resumen de una caja: solo lo que registró esa persona (o todo el lugar si no hay persona). */
+function resumenCaja(regs, gastos, cfg, persona) {
+  const p = String(persona || '').trim();
+  return p ? Calc.resumen(regs.filter(r => String(r.creadoPor).trim() === p), gastos.filter(g => String(g.creadoPor).trim() === p), cfg)
+    : Calc.resumen(regs, gastos, cfg);
 }
 function estaCerrada(c) { return !!c && c.estado !== 'reabierta' && !!c.cerradoEn; }
 
@@ -369,7 +383,12 @@ function aplicarOps(ops, user, sedes) {
   lock.waitLock(30000);
   const cache = CacheService.getScriptCache();
   const hechos = [], rechazados = [];
-  const tardios = {};   // fecha|sede de cajas ya cerradas que reciben cambios hechos antes del cierre (sin señal)
+  const tardios = {};   // cajas ya cerradas que reciben cambios hechos antes del cierre (sin señal), por JSON [fecha, sede, persona]
+  const duenos = {};    // dueño (quién la creó) de cada venta o gasto que ya existe
+  const duenoDe = (hoja, id) => {
+    if (!duenos[hoja]) { duenos[hoja] = {}; leer(hoja).forEach(x => { duenos[hoja][String(x.id)] = String(x.creadoPor || '').trim(); }); }
+    return duenos[hoja][String(id)] || '';
+  };
   const rechazar = (op, motivo) => {
     rechazados.push({ opId: op.opId, kind: op.kind, fecha: op.fecha, motivo });
     hechos.push(op.opId);
@@ -388,13 +407,25 @@ function aplicarOps(ops, user, sedes) {
       d.sede = s;
       const fecha = String(op.fecha || d.fecha);
       if (op.kind === 'cierre') {
-        d.id = fecha + '|' + s;
+        // Cada uno cierra su propia caja; un administrador puede reabrir (o cerrar) la de otra persona
+        let persona = d.persona == null ? '' : String(d.persona).trim();
+        if (persona && !user.admin) persona = user.nombre;
+        d.persona = persona;
+        d.id = idCierre(fecha, s, persona);
         if (d.estado === 'reabierta' && !user.admin) return rechazar(op, 'Solo un administrador puede reabrir la caja');
       } else {
-        // Día cerrado: no se aceptan cambios hechos después del cierre
-        const c = cierreDe(fecha, s);
-        if (estaCerrada(c) && String(op.ts || '') > String(c.cerradoEn)) return rechazar(op, 'La caja de ese día ya estaba cerrada');
-        if (estaCerrada(c)) tardios[fecha + '|' + s] = (tardios[fecha + '|' + s] || 0) + 1;
+        // Caja cerrada: no se aceptan cambios hechos después del cierre
+        const clave = (p, c) => {
+          if (estaCerrada(c) && String(op.ts || '') > String(c.cerradoEn)) return p ? 'La caja de ' + p + ' de ese día ya estaba cerrada' : 'La caja de ese día ya estaba cerrada';
+          if (estaCerrada(c)) { const k = JSON.stringify([fecha, s, p]); tardios[k] = (tardios[k] || 0) + 1; }
+          return '';
+        };
+        let motivo = clave('', cierreDe(fecha, s, ''));
+        if (!motivo && (op.kind === 'registro' || op.kind === 'gasto')) {
+          const dueno = duenoDe(op.kind === 'registro' ? 'Registros' : 'Gastos', d.id) || user.nombre;
+          motivo = clave(dueno, cierreDe(fecha, s, dueno));
+        }
+        if (motivo) return rechazar(op, motivo);
       }
       if (op.kind === 'registro') guardar('Registros', 'id', d, user, op, 'venta');
       else if (op.kind === 'gasto') guardar('Gastos', 'id', d, user, op, 'gasto');
@@ -404,7 +435,7 @@ function aplicarOps(ops, user, sedes) {
       hechos.push(op.opId);
     });
     Object.keys(tardios).forEach(k => {
-      try { recalcularCierre(k.split('|')[0], k.split('|')[1], tardios[k], user); }
+      try { const a = JSON.parse(k); recalcularCierre(a[0], a[1], a[2], tardios[k], user); }
       catch (e) { registrarHistorial(user.nombre, 'error al actualizar cierre', k, String(e && e.message || e)); }
     });
   } finally {
@@ -447,7 +478,7 @@ function guardar(hoja, clave, data, user, op, tipo) {
   registrarHistorial(user.nombre, accion, obj[clave], '[' + obj.sede + '] ' + describir(tipo, obj, prev));
   if (tipo === 'cierre' && obj.estado === 'cerrada') {
     try {
-      const arch = archivoDelDia(obj);
+      const arch = archivoDelDia(String(obj.fecha), String(obj.sede), obj);
       obj.archivo = arch.url; obj.archivoId = arch.id;
     } catch (e) {
       obj.archivo = 'No se pudo crear el archivo: ' + (e && e.message || e);
@@ -458,18 +489,18 @@ function guardar(hoja, clave, data, user, op, tipo) {
 
 /** Una venta o gasto hecho sin señal antes del cierre llegó después: se recalculan los totales del cierre,
  *  la diferencia del cuadre y el archivo del día, y queda anotado cuántos cambios llegaron tarde. */
-function recalcularCierre(fecha, sede, n, user) {
+function recalcularCierre(fecha, sede, persona, n, user) {
   const sh = SpreadsheetApp.getActive().getSheetByName('Cierres');
   const h = HOJAS.Cierres;
   const vals = sh.getDataRange().getValues();
-  const ki = h.indexOf('id'), id = fecha + '|' + sede;
+  const ki = h.indexOf('id'), id = idCierre(fecha, sede, persona);
   let fila = -1, c = null;
   for (let i = 1; i < vals.length; i++) if (normalizar('id', vals[i][ki]) === id) { fila = i + 1; c = aObjeto(h, vals[i]); break; }
   if (!c) return;
   const cfg = leerConfig(sede);
   const regs = leer('Registros').filter(r => r.fecha === fecha && mismaSede(r.sede, sede));
   const gastos = leer('Gastos').filter(g => g.fecha === fecha && mismaSede(g.sede, sede) && g.estado !== 'anulado');
-  const R = Calc.resumen(regs, gastos, cfg);
+  const R = resumenCaja(regs, gastos, cfg, persona);
   const hay = v => v !== '' && v != null && !isNaN(Number(v));
   Object.assign(c, {
     totalBruto: R.bruto, devoluciones: R.devol, gastos: R.totalGastos, neto: R.neto, efectivoCaja: R.efectivoEsperado,
@@ -479,7 +510,8 @@ function recalcularCierre(fecha, sede, n, user) {
     difDebito: hay(c.debitoMaquina) ? Number(c.debitoMaquina) - R.debito : '',
     cambiosTardios: (Number(c.cambiosTardios) || 0) + n
   });
-  try { const arch = archivoDelDia(c); c.archivo = arch.url; c.archivoId = arch.id; } catch (e) { }
+  escribirFila(sh, h, fila, c);
+  try { const arch = archivoDelDia(fecha, sede, c); c.archivo = arch.url; c.archivoId = arch.id; } catch (e) { }
   escribirFila(sh, h, fila, c);
   registrarHistorial(user.nombre, 'actualizar cierre', id, n + ' cambio(s) hechos sin señal antes del cierre llegaron después; totales y archivo actualizados');
 }
@@ -756,7 +788,7 @@ function reporte(desde, hasta, sedePedida, sedes) {
   total.difEfectivo = porSede.reduce((a, r) => a + r.difEfectivo, 0);
   const cierres = cieAll.filter(c => lista.some(s => mismaSede(s, c.sede)))
     .sort((a, b) => (a.fecha + a.sede) < (b.fecha + b.sede) ? 1 : -1)
-    .map(c => ({ fecha: c.fecha, sede: c.sede, estado: c.estado, cerradoPor: c.cerradoPor, neto: c.neto, efectivoCaja: c.efectivoCaja,
+    .map(c => ({ fecha: c.fecha, sede: c.sede, persona: c.persona || '', estado: c.estado, cerradoPor: c.cerradoPor, neto: c.neto, efectivoCaja: c.efectivoCaja,
       efectivoContado: c.efectivoContado, difEfectivo: c.difEfectivo, archivo: c.archivo }));
   return { desde, hasta, sede: sedePedida, porSede, total, cierres };
 }
@@ -792,10 +824,15 @@ function fechaTexto(fecha) {
 
 /** Crea (o reescribe, si se volvió a cerrar) la planilla con la caja del día de un lugar.
  *  Pestaña "Resumen": totales, cuadre, entradas, pulseras, inventario y gastos. Pestaña "Ventas": el detalle. */
-function archivoDelDia(cierre) {
-  const fecha = String(cierre.fecha), sede = String(cierre.sede);
+function archivoDelDia(fecha, sede, actual) {
+  // Todas las cajas del día de ese lugar (la que se está guardando puede no estar escrita todavía)
+  const cierres = cierresDe(fecha, sede).filter(c => !actual || String(c.id) !== String(actual.id));
+  if (actual) cierres.push(actual);
+  const lugar = cierres.filter(c => !String(c.persona || '').trim())[0] || null;
+  const cajas = cierres.filter(c => String(c.persona || '').trim());
   let ss = null;
-  if (cierre.archivoId) { try { ss = SpreadsheetApp.openById(cierre.archivoId); } catch (e) { ss = null; } }
+  const conArchivo = cierres.filter(c => String(c.archivoId || '').trim())[0];
+  if (conArchivo) { try { ss = SpreadsheetApp.openById(conArchivo.archivoId); } catch (e) { ss = null; } }
   if (!ss) {
     const d = new Date(Number(fecha.slice(0, 4)), Number(fecha.slice(5, 7)) - 1, Number(fecha.slice(8, 10)), 12);
     ss = SpreadsheetApp.create('Caja ' + sede + ' ' + fecha + ' (' + DIAS[d.getDay()] + ')');
@@ -828,8 +865,12 @@ function archivoDelDia(cierre) {
 
   add(['Caja del día · ' + sede], 'titulo');
   add([fechaTexto(fecha)], 'sub');
-  add(['Cerrada por ' + cierre.cerradoPor + ' a las ' + String(cierre.cerradoEn).slice(11, 16)], 'nota');
-  if (Number(cierre.cambiosTardios) > 0) add(['Después del cierre llegaron ' + cierre.cambiosTardios + ' registro(s) hechos sin señal antes de cerrar: los totales y el cuadre ya los incluyen.'], 'nota');
+  const hora = c => String(c.cerradoEn || '').slice(11, 16);
+  if (lugar && estaCerrada(lugar)) add(['Cerrada por ' + lugar.cerradoPor + ' a las ' + hora(lugar)], 'nota');
+  const cerradas = cajas.filter(estaCerrada);
+  if (cerradas.length) add(['Cajas cerradas: ' + cerradas.map(c => c.persona + ' (' + hora(c) + ')').join(', ')], 'nota');
+  const tard = cierres.reduce((a, c) => a + (Number(c.cambiosTardios) || 0), 0);
+  if (tard > 0) add(['Después de cerrar llegaron ' + tard + ' registro(s) hechos sin señal antes del cierre: los totales y el cuadre ya los incluyen.'], 'nota');
   add([]);
 
   add(['Resumen'], 'seccion');
@@ -842,14 +883,39 @@ function archivoDelDia(cierre) {
   f = add(['Neto del día', R.neto], 'fuerte'); dinero(f, 2);
   add([]);
 
-  add(['Cuadre de caja'], 'seccion');
-  add(['', 'Según sistema', 'Contado / máquina', 'Diferencia'], 'cabecera');
-  f = add(['Efectivo en caja', R.efectivoEsperado, hay(cierre.efectivoContado) ? num(cierre.efectivoContado) : 'No ingresado',
-    hay(cierre.efectivoContado) ? num(cierre.efectivoContado) - R.efectivoEsperado : '']);
-  dinero(f, 2, 1, 3);
-  f = add(['Débito', R.debito, hay(cierre.debitoMaquina) ? num(cierre.debitoMaquina) : 'No ingresado',
-    hay(cierre.debitoMaquina) ? num(cierre.debitoMaquina) - R.debito : '']);
-  dinero(f, 2, 1, 3);
+  if (!cajas.length && lugar) {
+    // Cierre de todo el lugar (como era antes)
+    add(['Cuadre de caja'], 'seccion');
+    add(['', 'Según sistema', 'Contado / máquina', 'Diferencia'], 'cabecera');
+    f = add(['Efectivo en caja', R.efectivoEsperado, hay(lugar.efectivoContado) ? num(lugar.efectivoContado) : 'No ingresado',
+      hay(lugar.efectivoContado) ? num(lugar.efectivoContado) - R.efectivoEsperado : '']);
+    dinero(f, 2, 1, 3);
+    f = add(['Débito', R.debito, hay(lugar.debitoMaquina) ? num(lugar.debitoMaquina) : 'No ingresado',
+      hay(lugar.debitoMaquina) ? num(lugar.debitoMaquina) - R.debito : '']);
+    dinero(f, 2, 1, 3);
+  } else {
+    // Una caja por persona: cada una cuadra solo lo que registró ella
+    add(['Cuadre por caja'], 'seccion');
+    add(['Caja de', 'Efectivo según sistema', 'Efectivo contado', 'Diferencia', 'Débito según sistema', 'Débito máquina'], 'cabecera');
+    const personas = [];
+    regs.concat(gastos).forEach(x => { const p = String(x.creadoPor || '').trim(); if (p && personas.indexOf(p) < 0) personas.push(p); });
+    cajas.forEach(c => { if (personas.indexOf(c.persona) < 0) personas.push(c.persona); });
+    let tSis = 0, tCont = 0, tDeb = 0, tMaq = 0;
+    personas.forEach(p => {
+      const Rp = resumenCaja(regs, gastos, cfg, p);
+      const c = cajas.filter(x => x.persona === p)[0];
+      const abierta = !estaCerrada(c);
+      tSis += Rp.efectivoEsperado; tDeb += Rp.debito;
+      if (!abierta && hay(c.efectivoContado)) tCont += num(c.efectivoContado);
+      if (!abierta && hay(c.debitoMaquina)) tMaq += num(c.debitoMaquina);
+      f = add([p, Rp.efectivoEsperado,
+        abierta ? 'Caja abierta' : (hay(c.efectivoContado) ? num(c.efectivoContado) : 'No ingresado'),
+        !abierta && hay(c.efectivoContado) ? num(c.efectivoContado) - Rp.efectivoEsperado : '',
+        Rp.debito, abierta ? '' : (hay(c.debitoMaquina) ? num(c.debitoMaquina) : 'No ingresado')]);
+      dinero(f, 2, 1, 5);
+    });
+    f = add(['Total', tSis, tCont, '', tDeb, tMaq], 'fuerte'); dinero(f, 2, 1, 5);
+  }
   add([]);
 
   add(['Entradas y juegos'], 'seccion');
@@ -888,7 +954,7 @@ function archivoDelDia(cierre) {
     f = add([n, x.ventas, x.efectivo, x.debito, x.monto, [x.anuladas ? x.anuladas + (x.anuladas === 1 ? ' anulada' : ' anuladas') + (x.rotas ? ' (' + x.rotas + ' rotas)' : '') : '', x.editadas ? x.editadas + (x.editadas === 1 ? ' edición' : ' ediciones') : ''].filter(String).join(', ')]);
     dinero(f, 3, 1, 3);
   });
-  add(['Cerró la caja: ' + cierre.cerradoPor], 'nota');
+  if (lugar && estaCerrada(lugar)) add(['Cerró la caja: ' + lugar.cerradoPor], 'nota');
   add([]);
 
   add(['Gastos'], 'seccion');

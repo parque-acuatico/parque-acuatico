@@ -588,3 +588,9 @@ main { max-width: 720px; margin: 0 auto; padding: 8px 16px 16px; }
 .colores-fijos { margin-bottom: 4px; }
 
 .adm-ver { display: block; margin: 6px auto 0; font-size: 15px; }
+
+/* cajas por persona */
+.caja-p { align-items: center; }
+.caja-p span { flex: 1; }
+.caja-p .dif { display: inline-block; margin-top: 4px; }
+.btn.mini { width: auto; min-height: 38px; padding: 0 14px; margin: 0; font-size: 14px; flex: none; }
