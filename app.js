@@ -90,7 +90,7 @@ function fechaLarga(f) {
 function fechaCorta(f) { const d = new Date(f + 'T12:00:00'); return d.getDate() + '/' + (d.getMonth() + 1); }
 function toast(msg, tipo) {
   const t = $('#toast'); t.textContent = msg; t.className = 'show ' + (tipo || '');
-  clearTimeout(toast._t); toast._t = setTimeout(() => { t.className = ''; }, Math.max(3200, String(msg).length * 70));
+  clearTimeout(toast._t); toast._t = setTimeout(() => { t.className = ''; }, 3200);
 }
 function soltarFoco() { const a = document.activeElement; if (a && a.blur && a !== document.body) a.blur(); }
 const enteroDe = v => { const n = parseInt(String(v == null ? '' : v).replace(/\D/g, ''), 10); return isNaN(n) ? null : n; };
@@ -2234,12 +2234,6 @@ function vistaAjustes() {
     ${botonNuevo('producto', 'Agregar producto')}
   </section>
 
-  <section class="card" data-key="adm-servidor">
-    <h2 class="card-h">Servidor</h2>
-    <p class="ayuda">Cuando haya una versión nueva del Apps Script, tócalo aquí y se actualiza solo, sin abrir el computador.</p>
-    <button type="button" class="btn" data-act="actualizar-servidor">Actualizar servidor</button>
-  </section>
-
   <section class="card" data-key="adm-lugares">
     <h2 class="card-h">Lugares</h2>
     ${listaAdm('sede', d.sedes, x => x.activo, x => filaAdm('sede', x.nombre, esc(x.nombre), x.activo ? 'Abierto' : '<em>Cerrado</em>', `<span class="adm-ic">${ICON.pin}</span>`, !x.activo), 'cerrados')}
@@ -2347,20 +2341,6 @@ const ACT = {
   anular(v) { cambiarEstado(v, 'anulado'); },
   entro(v) { marcarIngreso(v); },
   'ver-ediciones'(v) { verEdiciones(v); },
-  async 'actualizar-servidor'() {
-    if (DEMO) return toast('Modo de prueba: no hay servidor que actualizar');
-    if (S.confirmando || S.actualizandoSrv) return;
-    const ok = await hojaConfirmar({ titulo: '¿Actualizar el servidor?', cuerpo: '<p class="cf-nota">Baja la última versión del Apps Script y la publica. Demora unos segundos; mejor hacerlo cuando no estén vendiendo justo en ese momento.</p>', si: 'Sí, actualizar', no: 'Volver' });
-    if (!ok) return;
-    S.actualizandoSrv = true; toast('Actualizando el servidor…');
-    try {
-      const r = await api('actualizarServidor', {}, 90000);
-      toast(r.mensaje + (r.cambio ? '. Cierren y abran la app en los teléfonos.' : ''), 'ok');
-      sync();
-    } catch (e) {
-      toast(/desconocida/i.test(e.message) ? 'Este servidor todavía no tiene el actualizador: hay que pegar el código una última vez desde el computador' : e.message, 'err');
-    } finally { S.actualizandoSrv = false; }
-  },
   'anular-ok'(v, el) { cambiarEstado(el.dataset.f, 'anulado', v === 'rotas'); },
   'color-linea'(v, el) { S.venta.colores[el.dataset.f] = v; renderTab(); },
   restaurar(v) { cambiarEstado(v, 'ok'); },

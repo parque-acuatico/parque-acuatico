@@ -237,10 +237,6 @@ function manejar(req) {
     if (a === 'guardarAdmin') guardarAdmin(user, req.tipo, req.item || {}, req.original);
     return Object.assign({ ok: true }, datosAdmin());
   }
-  if (a === 'actualizarServidor') {
-    if (!user.admin) throw new Error('Solo los administradores pueden actualizar el servidor');
-    return Object.assign({ ok: true }, actualizarServidor(user));
-  }
   if (a === 'ediciones') {
     if (!user.admin) throw new Error('Solo los administradores pueden ver las ediciones');
     return { ok: true, ediciones: edicionesDe(String(req.fecha), resolverSede(user, req.sede, sedes), String(req.persona || '')) };
@@ -576,58 +572,6 @@ function describir(tipo, obj, prev) {
     return String(prev[k]) !== nv ? k + ': ' + prev[k] + ' → ' + nv : '';
   }).filter(String);
   return base + (cambios.length ? ' | ' + cambios.join('; ') : '');
-}
-
-/* ---------------- actualizarse solo desde GitHub ----------------
- * El botón "Actualizar servidor" (Ajustes) baja la última versión de este archivo desde GitHub,
- * la pone en este proyecto, crea una versión nueva y la publica en la misma implementación.
- * Requiere (una sola vez): la API de Apps Script activada en script.google.com/home/usersettings
- * y los permisos del manifiesto (appsscript.json) autorizados ejecutando la función autorizar(). */
-const CODIGO_URL = 'https://raw.githubusercontent.com/parque-acuatico/parque-acuatico/main/apps-script/Codigo.gs';
-function autorizar() {
-  ScriptApp.getOAuthToken(); UrlFetchApp.fetch('https://www.google.com', { muteHttpExceptions: true });
-  SpreadsheetApp.getActive().toast('Permisos listos. Ahora implementa una nueva versión.');
-}
-function actualizarServidor(user) {
-  const lock = LockService.getScriptLock();
-  if (!lock.tryLock(30000)) throw new Error('Ya hay una actualización en curso');
-  try {
-    const id = ScriptApp.getScriptId();
-    const llamar = (metodo, ruta, cuerpo) => {
-      const r = UrlFetchApp.fetch('https://script.googleapis.com/v1/projects/' + id + ruta, {
-        method: metodo, contentType: 'application/json', muteHttpExceptions: true,
-        headers: { Authorization: 'Bearer ' + ScriptApp.getOAuthToken() },
-        payload: cuerpo ? JSON.stringify(cuerpo) : undefined
-      });
-      const t = r.getContentText(), cod = r.getResponseCode();
-      if (cod >= 300) {
-        if (/has not been used|is disabled|SERVICE_DISABLED|User has not enabled/i.test(t)) throw new Error('Falta activar la API de Apps Script en script.google.com/home/usersettings');
-        if (cod === 403 || /insufficient/i.test(t)) throw new Error('Faltan permisos: revisa el archivo appsscript.json y ejecuta autorizar() una vez');
-        throw new Error('Google respondió ' + cod + ': ' + t.slice(0, 200));
-      }
-      return t ? JSON.parse(t) : {};
-    };
-    const r = UrlFetchApp.fetch(CODIGO_URL + '?t=' + Date.now(), { muteHttpExceptions: true });
-    if (r.getResponseCode() !== 200) throw new Error('No se pudo bajar el código nuevo (' + r.getResponseCode() + ')');
-    const nuevo = r.getContentText();
-    if (nuevo.indexOf('function doPost') < 0 || nuevo.indexOf('CALC_FIN') < 0) throw new Error('El código bajado no parece completo; no se cambió nada');
-    try { new Function(nuevo); } catch (e) { throw new Error('El código nuevo tiene un error (' + e.message + '); no se cambió nada'); }
-    const cont = llamar('get', '/content');
-    const archivos = cont.files || [];
-    const mio = archivos.filter(f => f.type === 'SERVER_JS' && /function doPost/.test(f.source))[0];
-    if (!mio) throw new Error('No encontré el archivo del código en el proyecto');
-    if (mio.source === nuevo) return { cambio: false, mensaje: 'El servidor ya tenía la última versión' };
-    mio.source = nuevo;
-    llamar('put', '/content', { scriptId: id, files: archivos.map(f => ({ name: f.name, type: f.type, source: f.source })) });
-    const v = llamar('post', '/versions', { description: 'Desde la app (' + user.nombre + ') ' + ahora() });
-    const url = ScriptApp.getService().getUrl() || '';
-    const m = url.match(/\/s\/([^/]+)\/(exec|dev)/);
-    const deps = (llamar('get', '/deployments').deployments || []).filter(d => (d.entryPoints || []).some(e => e.entryPointType === 'WEB_APP') && d.deploymentConfig && d.deploymentConfig.versionNumber);
-    const dep = deps.filter(d => m && d.deploymentId === m[1])[0] || (deps.length === 1 ? deps[0] : null);
-    if (!dep) throw new Error('Se guardó la versión ' + v.versionNumber + ', pero no supe qué implementación actualizar: hazlo a mano en Gestionar implementaciones');
-    llamar('put', '/deployments/' + dep.deploymentId, { deploymentConfig: { scriptId: id, versionNumber: v.versionNumber, manifestFileName: 'appsscript', description: dep.deploymentConfig.description || 'App' } });
-    return { cambio: true, version: v.versionNumber, mensaje: 'Servidor actualizado (versión ' + v.versionNumber + ')' };
-  } finally { lock.releaseLock(); }
 }
 
 /** Lo que cambió una persona en las ventas de un día, en palabras simples (para "Ver ediciones" en Caja). */
