@@ -376,6 +376,7 @@ async function sync() {
     if (fecha === S.fecha && mismaSede(sede, S.sede)) {
       let regs = d.registros || [], gas = d.gastos || [], inv = d.inventario || [], cierres = d.cierres || (d.cierre ? [d.cierre] : []);
       S.apiServ = +d.apiVersion || 0; LS.set('pa_api', S.apiServ);
+      S.hayControl = !!d.hayControl; LS.set('pa_ctrl_' + slug(sede), S.hayControl);
       getQueue().filter(o => o.fecha === fecha && mismaSede(o.data.sede, sede)).forEach(o => {
         if (o.kind === 'registro' && o.data.marcaIngreso) { const x = regs.find(r => r.id === o.data.id); if (x) { const m = Object.assign({}, o.data); delete m.marcaIngreso; regs = upsertArr(regs, Object.assign({}, x, m)); } }
         else if (o.kind === 'registro') regs = upsertArr(regs, o.data);
@@ -438,6 +439,7 @@ function turnosActivos(excluirVenta) {
 }
 function estadoTurno(t) {
   if (t.v.fecha && t.v.fecha !== hoy()) return { cls: 'fin', txt: '', corto: '', pct: null };
+  if (esperaIngreso(t.v)) return { cls: 'prox espera', txt: 'Esperando que entren', corto: String(t.minutos), pct: 0 };
   const now = segAhora(), ent = segEnt(t), sal = segSal(t);
   if (now < ent) return { cls: 'prox', txt: 'Entran a las ' + t.entrada, corto: t.entrada, pct: 0 };
   if (now < sal) {
@@ -526,6 +528,7 @@ function revisarAlertas() {
   const k = 'pa_avisos_' + slug(S.sede) + '_' + hoy(), vistos = LS.get(k, {}), now = segAhora();
   let cambio = false; const nuevos = [];
   turnosDe(registrosDeHoy()).forEach(t => {
+    if (esperaIngreso(t.v)) return;
     const id = t.id + '@' + t.salida, sal = segSal(t);
     if (vistos[id] || now < sal) return;
     vistos[id] = 1; cambio = true;
@@ -737,6 +740,8 @@ async function guardarVenta() {
     if (ef >= rec.total) return toast('El efectivo debe ser menor que el total (' + fmt(rec.total) + '). Si pagan todo en efectivo, elige Efectivo', 'err');
     rec.pagoEfectivo = ef;
   } else rec.pagoEfectivo = '';
+  if (!prev) rec.ingreso = conTiempo && S.fecha === hoy() && modoControl() ? 'pendiente' : '';
+  else if (!conTiempo && esperaIngreso(rec)) rec.ingreso = '';
   if (prev) { rec.editadoPor = S.user.nombre; rec.editadoEn = nowLocal(); }
   else { rec.creadoPor = S.user.nombre; rec.creadoEn = nowLocal(); }
   const pul = resumenPulseras(lineas);
@@ -770,11 +775,17 @@ function avisarStockBajo(v) {
 }
 
 /* "Entraron ahora": el tiempo del grupo parte cuando entra al agua, no cuando se vendió */
-function marcaIngresoOk() { return !esAdminLugar() && (DEMO || (+S.apiServ || 0) >= 10); }
+// Si el lugar tiene un usuario de control, el tiempo de las ventas nuevas espera a que el control marque "Entraron ahora".
+function modoControl() {
+  if (DEMO) return USUARIOS_PRUEBA.some(u => u.rol === 'control' && mismaSede(u.sede, S.sede));
+  if ((+S.apiServ || 0) < 10) return false;
+  return S.hayControl != null ? S.hayControl : !!LS.get('pa_ctrl_' + slug(S.sede), false);
+}
+const esperaIngreso = v => !!v && v.ingreso === 'pendiente';
+function marcaIngresoOk() { return esControl() || esAdmin(); }
 async function marcarIngreso(id) {
-  const r = S.registros.find(x => x.id === id); if (!r || S.confirmando) return;
+  const r = S.registros.find(x => x.id === id); if (!r || S.confirmando || !marcaIngresoOk() || !esperaIngreso(r)) return;
   if (S.fecha !== hoy()) return;
-  if (!esControl() && bloqueado(r.creadoPor)) return;
   const ent = ahoraHM();
   const conTiempo = Calc.lineasDe(r).filter(l => +l.minutos > 0);
   if (!conTiempo.length) return;
@@ -1551,8 +1562,8 @@ function tarjetaTurno(t) {
     ${anillo(e, t.color)}
     <div class="g-info"><b class="g-nom">Pulsera ${esc(String(t.color))}</b>
       <div class="tags"><span class="tag pul" style="--c:${colorHex(t.color)}"><i></i>${esc(t.l.nombre)}</span><span class="tag">${plural(t.cant, 'pulsera', 'pulseras')}</span></div>
-      <small>${esc(t.nombre)} · ${esc(e.txt)}${t.v.ingreso ? ' · entró ' + esc(String(t.v.ingreso).split(' ').pop()) : ''}</small>
-      ${!t.v.ingreso && marcaIngresoOk() && S.fecha === hoy() ? `<button type="button" class="btn mini entro" data-act="entro" data-v="${t.v.id}">Entraron ahora</button>` : ''}</div>
+      <small>${esc(t.nombre)} · ${esc(e.txt)}${t.v.ingreso && !esperaIngreso(t.v) ? ' · entró ' + esc(String(t.v.ingreso).split(' ').pop()) : ''}</small>
+      ${esperaIngreso(t.v) && marcaIngresoOk() && S.fecha === hoy() ? `<button type="button" class="btn mini entro" data-act="entro" data-v="${t.v.id}">Entraron ahora</button>` : ''}</div>
   </article>`;
 }
 function textoRotas(x) {
@@ -1598,7 +1609,7 @@ function vistaGrupos() {
   }
   const turnos = turnosDe(S.registros);
   const agua = [], prox = [];
-  if (esHoy) turnos.forEach(t => { const e = estadoTurno(t); if (e.cls === 'activo' || e.cls === 'pronto') agua.push(t); else if (e.cls === 'prox') prox.push(t); });
+  if (esHoy) turnos.forEach(t => { const e = estadoTurno(t); if (e.cls === 'activo' || e.cls === 'pronto') agua.push(t); else if (e.cls.indexOf('prox') === 0) prox.push(t); });
   agua.sort((a, b) => segSal(a) - segSal(b));
   const enAgua = agua.reduce((s, t) => s + t.cant, 0);
   const personas = Array.from(new Set(ventas.map(v => v.creadoPor).filter(Boolean)));

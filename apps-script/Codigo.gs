@@ -214,6 +214,7 @@ function manejar(req) {
     const cierre = cierreDe(f, s, '');
     return {
       ok: true, apiVersion: 10, sede: s,
+      hayControl: leer('Usuarios').some(u => esActivo(u) && rolValido(u.rol) === 'control' && mismaSede(u.sede, s)),
       cierres: cierresDe(f, s).map(limpiar),
       registros: regs.filter(r => r.fecha === f).map(limpiar),
       gastos: leer('Gastos').filter(g => g.fecha === f && mismaSede(g.sede, s)).map(limpiar),
@@ -403,6 +404,7 @@ function aplicarOps(ops, user, sedes) {
       const marca = op.kind === 'registro' && !!d.marcaIngreso;
       if (marca) {
         const prev = leer('Registros').filter(r => String(r.id) === String(d.id))[0];
+        if (user.rol !== 'control' && !user.admin) return rechazar(op, 'Solo el control o un administrador marca cuando entran al agua');
         if (!prev) return rechazar(op, 'Esa venta todavía no llega a la planilla; marca la entrada de nuevo en un rato');
         d = Object.assign({}, prev, { entrada: String(d.entrada || prev.entrada), salida: String(d.salida || ''), ingreso: String(d.ingreso || '') });
         op.data = d;
