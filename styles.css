@@ -605,3 +605,11 @@ main { max-width: 720px; margin: 0 auto; padding: 8px 16px 16px; }
 .g-monto small { display: block; max-width: 150px; }
 .anillo.prox.espera b { font-size: 20px; }
 .g.espera .entro { margin-top: 8px; }
+.persona .ver-ed { margin-top: 6px; }
+.ed-lista { max-height: 60vh; overflow-y: auto; margin: 4px 0 8px; }
+.ed { padding: 10px 0; border-bottom: 1px dashed rgba(0,0,0,.12); font-size: 14px; }
+.ed:last-child { border-bottom: 0; }
+.ed small { color: var(--muted); }
+.ed p { margin: 6px 0 0; }
+.ed p span { display: inline-block; min-width: 52px; font-weight: 700; color: var(--muted); margin-right: 6px; }
+.ed ul { margin: 6px 0 0; padding-left: 18px; }

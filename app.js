@@ -676,7 +676,7 @@ function hojaConfirmar(o) {
     if (!el) return res(confirm(o.titulo));
     el.innerHTML = `<div class="al-hoja cf-hoja" role="dialog" aria-modal="true" aria-labelledby="cf-t">
       <h2 id="cf-t">${o.titulo}</h2>${o.cuerpo || ''}
-      <div class="cf-btns"><button type="button" class="btn" data-cf="no">${o.no || 'Volver'}</button><button type="button" class="btn ${o.peligro ? 'peligro' : 'coral'}" data-cf="si">${o.si}</button></div>
+      <div class="cf-btns">${o.no === false ? '' : `<button type="button" class="btn" data-cf="no">${o.no || 'Volver'}</button>`}<button type="button" class="btn ${o.peligro ? 'peligro' : 'coral'}" data-cf="si">${o.si}</button></div>
     </div>`;
     el.hidden = false; S.confirmando = true;
     requestAnimationFrame(() => el.classList.add('show'));
@@ -783,6 +783,26 @@ function modoControl() {
 }
 const esperaIngreso = v => !!v && v.ingreso === 'pendiente';
 function marcaIngresoOk() { return esControl() || esAdmin(); }
+/* Qué cambió cada persona en las ventas del día (lo saca del Historial de la planilla) */
+async function verEdiciones(persona) {
+  if (S.confirmando) return;
+  let eds;
+  if (DEMO) {
+    eds = S.registros.filter(r => r.editadoPor === persona).map(r => ({ cuando: r.editadoEn, accion: r.estado === 'anulado' ? 'anular' : 'editar', venta: r.nombre, ahora: '', antes: '', cambios: ['En la práctica no se guarda el detalle; con la planilla aquí sale qué cambió.'] }));
+  } else {
+    toast('Buscando las ediciones…');
+    try { eds = (await api('ediciones', { fecha: S.fecha, sede: S.sede, persona })).ediciones || []; }
+    catch (e) { return toast(/desconocida/i.test(e.message) ? 'Falta actualizar el Apps Script para ver las ediciones' : 'No se pudo cargar: ' + e.message, 'err'); }
+  }
+  const acc = { editar: 'Editó', anular: 'Anuló', restaurar: 'Restauró' };
+  const cuerpo = eds.length ? `<div class="ed-lista">${eds.slice().reverse().map(e => `<div class="ed">
+      <b>${esc(acc[e.accion] || e.accion)} ${esc(e.venta)}</b> <small>a las ${esc(horaDe(e.cuando))}</small>
+      ${e.antes ? `<p><span>Antes</span>${esc(e.antes)}</p><p><span>Quedó</span>${esc(e.ahora)}</p>` : ''}
+      ${e.cambios.length ? `<ul>${e.cambios.map(c => `<li>${esc(c)}</li>`).join('')}</ul>` : ''}
+      ${!e.antes && !e.cambios.length && e.ahora ? `<p><span>Quedó</span>${esc(e.ahora)}</p>` : ''}
+    </div>`).join('')}</div>` : '<p class="cf-nota">No se encontró el detalle de las ediciones de este día.</p>';
+  await hojaConfirmar({ titulo: 'Ediciones de ' + esc(persona), cuerpo, si: 'Listo', no: false });
+}
 async function marcarIngreso(id) {
   const r = S.registros.find(x => x.id === id); if (!r || S.confirmando || !marcaIngresoOk() || !esperaIngreso(r)) return;
   if (S.fecha !== hoy()) return;
@@ -1717,12 +1737,14 @@ function tablaPersonas(pp, key) {
     <p class="ayuda">Cada venta queda a nombre de quien la anotó. Si algo no cuadra, aquí se ve quién cobró cuánto y en qué.</p>
     ${ns.map(n => {
       const x = pp[n];
-      const extra = [x.devol ? 'devolvió ' + fmt(x.devol) : '', x.gastos ? 'gastos ' + fmt(x.gastos) : '', x.editadas ? plural(x.editadas, 'edición', 'ediciones') : '', x.anuladas ? plural(x.anuladas, 'anulación', 'anulaciones') : '', x.rotas ? plural(x.rotas, 'pulsera rota', 'pulseras rotas') : ''].filter(Boolean);
+      const verEd = x.editadas && key === 'personas' && esAdmin();
+      const extra = [x.devol ? 'devolvió ' + fmt(x.devol) : '', x.gastos ? 'gastos ' + fmt(x.gastos) : '', x.editadas && !verEd ? plural(x.editadas, 'edición', 'ediciones') : '', x.anuladas ? plural(x.anuladas, 'anulación', 'anulaciones') : '', x.rotas ? plural(x.rotas, 'pulsera rota', 'pulseras rotas') : ''].filter(Boolean);
       return `<div class="persona" data-key="pp-${esc(n)}">
         <span class="avatar sm">${inicial(n)}</span>
         <div class="pe-txt"><b>${esc(n)}</b><small>${plural(x.ventas, 'venta', 'ventas')} · ${plural(x.pulseras, 'pulsera', 'pulseras')}${x.gratis ? ' (' + x.gratis + ' gratis)' : ''}</small>
           <small>Efectivo ${fmt(x.efectivo)} · Débito ${fmt(x.debito)}${x.otros ? ' · Otros ' + fmt(x.otros) : ''}</small>
-          ${extra.length ? `<small class="pe-extra">${esc(extra.join(' · '))}</small>` : ''}</div>
+          ${extra.length ? `<small class="pe-extra">${esc(extra.join(' · '))}</small>` : ''}
+          ${verEd ? `<button type="button" class="btn mini ver-ed" data-act="ver-ediciones" data-v="${esc(n)}">Ver ${plural(x.editadas, 'edición', 'ediciones')}</button>` : ''}</div>
         <b class="pe-monto">${fmt(x.monto)}</b>
       </div>`;
     }).join('')}
@@ -2307,6 +2329,7 @@ const ACT = {
   },
   anular(v) { cambiarEstado(v, 'anulado'); },
   entro(v) { marcarIngreso(v); },
+  'ver-ediciones'(v) { verEdiciones(v); },
   'anular-ok'(v, el) { cambiarEstado(el.dataset.f, 'anulado', v === 'rotas'); },
   'color-linea'(v, el) { S.venta.colores[el.dataset.f] = v; renderTab(); },
   restaurar(v) { cambiarEstado(v, 'ok'); },

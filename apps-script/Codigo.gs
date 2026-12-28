@@ -237,6 +237,10 @@ function manejar(req) {
     if (a === 'guardarAdmin') guardarAdmin(user, req.tipo, req.item || {}, req.original);
     return Object.assign({ ok: true }, datosAdmin());
   }
+  if (a === 'ediciones') {
+    if (!user.admin) throw new Error('Solo los administradores pueden ver las ediciones');
+    return { ok: true, ediciones: edicionesDe(String(req.fecha), resolverSede(user, req.sede, sedes), String(req.persona || '')) };
+  }
   if (a === 'reporte') {
     if (!user.admin && user.rol !== 'adminlugar') throw new Error('Solo los administradores pueden ver los reportes');
     const sedeRep = user.admin ? (req.sede || '*') : sedeUsuario(user, sedes);   // un administrador de lugar solo ve el suyo
@@ -407,7 +411,7 @@ function aplicarOps(ops, user, sedes) {
         if (user.rol !== 'control' && !user.admin) return rechazar(op, 'Solo el control o un administrador marca cuando entran al agua');
         if (!prev) return rechazar(op, 'Esa venta todavía no llega a la planilla; marca la entrada de nuevo en un rato');
         d = Object.assign({}, prev, { entrada: String(d.entrada || prev.entrada), salida: String(d.salida || ''), ingreso: String(d.ingreso || '') });
-        op.data = d;
+        op.data = d; op.marca = true;
       }
       const s = d.sede ? (sedes.filter(x => mismaSede(x, d.sede))[0] || '') : resolverSede(user, null, sedes);
       if (user.rol === 'control' && !marca) return rechazar(op, 'Un usuario de control no puede registrar cambios');
@@ -479,6 +483,7 @@ function guardar(hoja, clave, data, user, op, tipo) {
     if (obj.estado === 'anulado' && prev.estado !== 'anulado') accion = 'anular ' + tipo;
     else if (prev.estado === 'anulado' && obj.estado !== 'anulado') accion = 'restaurar ' + tipo;
     else accion = 'editar ' + tipo;
+    if (op.marca) { obj.editadoPor = prev.editadoPor; obj.editadoEn = prev.editadoEn; accion = 'marcar entrada'; }
   } else {
     obj.creadoPor = user.nombre; obj.creadoEn = cuando; obj.editadoPor = ''; obj.editadoEn = '';
     accion = 'crear ' + tipo;
@@ -554,12 +559,57 @@ function describir(tipo, obj, prev) {
     base = 'neto $' + obj.neto + (obj.efectivoContado !== '' && obj.efectivoContado != null ? ' · contado $' + obj.efectivoContado + ' (dif ' + obj.difEfectivo + ')' : '');
   }
   if (!prev || tipo === 'cierre') return base;
-  const ignorar = ['creadoPor', 'creadoEn', 'editadoPor', 'editadoEn', 'salida'];
+  if (tipo === 'venta' && String(obj.ingreso || '') !== String(prev.ingreso || '') && obj.ingreso && obj.ingreso !== 'pendiente') return obj.nombre + ' · entraron al agua: ' + obj.ingreso;
+  // En una venta, "Antes:" guarda cómo estaba, para poder ver después qué se cambió.
+  const ignorar = ['creadoPor', 'creadoEn', 'editadoPor', 'editadoEn', 'salida'].concat(tipo === 'venta' ? ['nombre', 'lineas', 'productos', 'total', 'medio', 'pagoEfectivo', 'personas', 'pulsera', 'calcetas', 'precioCalceta', 'minutos', 'precioPersona'] : []);
+  if (tipo === 'venta') {
+    const prods0 = Calc.productosDe(prev).map(p => p.nombre + ' ×' + p.cant).join(', ');
+    const antes = prev.nombre + ' · ' + [textoLineas(prev), prods0].filter(String).join(' · ') + ' · ' + Calc.textoPago(prev) + ' · $' + prev.total;
+    if (antes !== base) base += ' | Antes: ' + antes;
+  }
   const cambios = Object.keys(obj).filter(k => ignorar.indexOf(k) < 0 && prev[k] !== undefined).map(k => {
     const nv = obj[k] == null ? '' : (typeof obj[k] === 'object' ? JSON.stringify(obj[k]) : String(obj[k]));
     return String(prev[k]) !== nv ? k + ': ' + prev[k] + ' → ' + nv : '';
   }).filter(String);
   return base + (cambios.length ? ' | ' + cambios.join('; ') : '');
+}
+
+/** Lo que cambió una persona en las ventas de un día, en palabras simples (para "Ver ediciones" en Caja). */
+const NOMBRES_CAMPO = { obs: 'Observación', estado: 'Estado', entrada: 'Hora de entrada', devolucion: 'Devolución', devolucionDesde: 'Devolución desde', rotas: 'Pulseras rotas', cuenta: 'Cuenta', fecha: 'Fecha', sede: 'Lugar', ingreso: 'Entró al agua' };
+function campoLegible(k, v) {
+  v = String(v == null ? '' : v);
+  if (k === 'lineas' || k === 'productos' || k === 'rotas') {
+    try {
+      const arr = JSON.parse(v || '[]');
+      if (k === 'lineas') return textoLineas({ lineas: arr }) || 'nada';
+      return arr.map(x => (x.cant || '') + ' ' + (x.nombre || x.color || x.id || '')).join(', ') || 'nada';
+    } catch (e) { return v; }
+  }
+  if (['total', 'pagoEfectivo', 'devolucion'].indexOf(k) >= 0 && v !== '') return '$' + Math.round(+v || 0).toString().replace(/\B(?=(\d{3})+(?!\d))/g, '.');
+  if (k === 'estado') return v === 'anulado' ? 'anulada' : v === 'ok' ? 'vigente' : v;
+  return v === '' ? '(vacío)' : v;
+}
+function edicionesDe(fecha, sede, persona) {
+  const ids = {};
+  leer('Registros').filter(r => r.fecha === fecha && mismaSede(r.sede, sede)).forEach(r => { ids[String(r.id)] = r; });
+  return leer('Historial').filter(h => String(h.usuario).trim() === persona && ids[String(h.id)] && /^(editar|anular|restaurar) venta/.test(String(h.accion)))
+    .map(h => {
+      const partes = String(h.detalle || '').split(' | ');
+      const ahora = partes.shift() || '';
+      let antes = '';
+      const cambios = [];
+      partes.forEach(p => {
+        if (p.indexOf('Antes: ') === 0) { antes = p.slice(7); return; }
+        p.split(/; (?=[a-zA-Z]+: )/).forEach(c => {
+          const m = c.match(/^([a-zA-Z]+): ([\s\S]*) → ([\s\S]*)$/);
+          if (!m) { if (c.trim()) cambios.push(c); return; }
+          if (['salida', 'personas', 'pulsera', 'minutos', 'precioPersona', 'precioCalceta'].indexOf(m[1]) >= 0) return;
+          const nombre = { lineas: 'Entradas', productos: 'Productos', total: 'Total', medio: 'Pago', calcetas: 'Calcetas', nombre: 'Nombre', pagoEfectivo: 'Efectivo del pago' }[m[1]] || NOMBRES_CAMPO[m[1]] || m[1];
+          cambios.push(nombre + ': ' + campoLegible(m[1], m[2]) + ' → ' + campoLegible(m[1], m[3]));
+        });
+      });
+      return { cuando: String(h.fechaHora), accion: String(h.accion).replace(' venta', ''), venta: ids[String(h.id)].nombre, ahora, antes, cambios };
+    });
 }
 
 function registrarHistorial(usuario, accion, id, detalle) {
