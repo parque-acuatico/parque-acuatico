@@ -2255,7 +2255,7 @@ const ACT = {
   },
   'medio-tgl'(v) { const c = S.adm.cfg; const i = c.medios_pago.indexOf(v); if (i >= 0) { if (c.medios_pago.length === 1) return toast('Deja al menos un medio de pago', 'err'); c.medios_pago.splice(i, 1); } else c.medios_pago = MEDIOS_POSIBLES.filter(m => m === v || c.medios_pago.indexOf(m) >= 0); c.cambiado = true; renderTab(); },
   'guardar-cfg': guardarCfg,
-  'cambiar-pin': cambiarMiPin, sync: () => DEMO ? toast('Modo de prueba: no hay planilla conectada') : sync(),
+  'cambiar-pin': cambiarMiPin, sync: () => { if (DEMO) return toast('Modo de prueba: no hay planilla conectada'); if (S.syncState === 'error' && S.syncError) toast('No se pudo conectar con la planilla: ' + S.syncError + '. Reintentando…', 'err'); sync(); },
   tab(v) {
     if (v === S.tab && !S.editId) return;
     irA(v, () => { if (S.editId) { S.editId = null; S.venta = nuevaVenta(); } });
