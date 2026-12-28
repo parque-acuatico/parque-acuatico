@@ -377,7 +377,8 @@ async function sync() {
       let regs = d.registros || [], gas = d.gastos || [], inv = d.inventario || [], cierres = d.cierres || (d.cierre ? [d.cierre] : []);
       S.apiServ = +d.apiVersion || 0; LS.set('pa_api', S.apiServ);
       getQueue().filter(o => o.fecha === fecha && mismaSede(o.data.sede, sede)).forEach(o => {
-        if (o.kind === 'registro') regs = upsertArr(regs, o.data);
+        if (o.kind === 'registro' && o.data.marcaIngreso) { const x = regs.find(r => r.id === o.data.id); if (x) { const m = Object.assign({}, o.data); delete m.marcaIngreso; regs = upsertArr(regs, Object.assign({}, x, m)); } }
+        else if (o.kind === 'registro') regs = upsertArr(regs, o.data);
         else if (o.kind === 'gasto') gas = upsertArr(gas, o.data);
         else if (o.kind === 'inventario') inv = upsertArr(inv, o.data);
         else if (o.kind === 'cierre') cierres = conCierre(cierres, Object.assign({}, cierres.find(c => personaDe(c) === personaDe(o.data)) || {}, o.data));
@@ -768,6 +769,29 @@ function avisarStockBajo(v) {
   if (bajos.length) setTimeout(() => toast('Quedan pocas: ' + bajos.map(x => nombreItem(x.c.id) + ' ' + x.s.queda).join(', '), 'warn'), 3300);
 }
 
+/* "Entraron ahora": el tiempo del grupo parte cuando entra al agua, no cuando se vendió */
+function marcaIngresoOk() { return !esAdminLugar() && (DEMO || (+S.apiServ || 0) >= 10); }
+async function marcarIngreso(id) {
+  const r = S.registros.find(x => x.id === id); if (!r || S.confirmando) return;
+  if (S.fecha !== hoy()) return;
+  if (!esControl() && bloqueado(r.creadoPor)) return;
+  const ent = ahoraHM();
+  const conTiempo = Calc.lineasDe(r).filter(l => +l.minutos > 0);
+  if (!conTiempo.length) return;
+  const sal = conTiempo.map(l => sumarMin(ent, +l.minutos)).sort();
+  const pul = Calc.lineasDe(r).filter(l => l.color).map(l => l.cant + ' ' + l.color);
+  const ok = await hojaConfirmar({
+    titulo: '¿Entraron al agua ahora?',
+    cuerpo: `<p class="cf-nota"><b>${esc(r.nombre)}</b>${pul.length ? ' · pulseras ' + esc(pul.join(', ')) : ''}.<br>El tiempo parte ahora (${ent}) y salen a las <b>${sal[sal.length - 1]}</b>.</p>`,
+    si: 'Sí, entraron', no: 'No'
+  });
+  if (!ok) return;
+  const rec = Object.assign({}, r, { entrada: ent, salida: sal[sal.length - 1], ingreso: S.user.nombre + ' ' + ent, sede: S.sede });
+  S.registros = upsertArr(S.registros, rec); saveDay();
+  if (!DEMO) { enqueue('registro', { id: rec.id, fecha: rec.fecha, sede: rec.sede, entrada: rec.entrada, salida: rec.salida, ingreso: rec.ingreso, marcaIngreso: true }); sync(); }
+  toast('Listo: el tiempo de ' + r.nombre + ' parte ahora', 'ok');
+  renderTab();
+}
 async function cambiarEstado(id, estado, rotas) {
   const r = S.registros.find(x => x.id === id); if (!r) return;
   if (S.confirmando || bloqueado(r.creadoPor)) return;
@@ -1527,7 +1551,8 @@ function tarjetaTurno(t) {
     ${anillo(e, t.color)}
     <div class="g-info"><b class="g-nom">Pulsera ${esc(String(t.color))}</b>
       <div class="tags"><span class="tag pul" style="--c:${colorHex(t.color)}"><i></i>${esc(t.l.nombre)}</span><span class="tag">${plural(t.cant, 'pulsera', 'pulseras')}</span></div>
-      <small>${esc(t.nombre)} · ${esc(e.txt)}</small></div>
+      <small>${esc(t.nombre)} · ${esc(e.txt)}${t.v.ingreso ? ' · entró ' + esc(String(t.v.ingreso).split(' ').pop()) : ''}</small>
+      ${!t.v.ingreso && marcaIngresoOk() && S.fecha === hoy() ? `<button type="button" class="btn mini entro" data-act="entro" data-v="${t.v.id}">Entraron ahora</button>` : ''}</div>
   </article>`;
 }
 function textoRotas(x) {
@@ -2270,6 +2295,7 @@ const ACT = {
     irA('vender', () => { S.editId = v; S.venta = ventaDesde(r); });
   },
   anular(v) { cambiarEstado(v, 'anulado'); },
+  entro(v) { marcarIngreso(v); },
   'anular-ok'(v, el) { cambiarEstado(el.dataset.f, 'anulado', v === 'rotas'); },
   'color-linea'(v, el) { S.venta.colores[el.dataset.f] = v; renderTab(); },
   restaurar(v) { cambiarEstado(v, 'ok'); },

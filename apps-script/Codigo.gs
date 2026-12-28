@@ -12,13 +12,13 @@
  *  → Implementar → Administrar implementaciones → lápiz → Versión: Nueva versión → Implementar.
  */
 
-const ESQUEMA_VERSION = '10';
+const ESQUEMA_VERSION = '11';
 
 // IMPORTANTE: las columnas nuevas siempre se agregan AL FINAL para no desordenar los datos existentes.
 const HOJAS = {
   Registros: ['id', 'fecha', 'entrada', 'salida', 'personas', 'nombre', 'pulsera', 'minutos', 'calcetas',
     'medio', 'cuenta', 'precioPersona', 'precioCalceta', 'total', 'devolucion', 'devolucionDesde', 'obs',
-    'estado', 'creadoPor', 'creadoEn', 'editadoPor', 'editadoEn', 'productos', 'sede', 'lineas', 'pagoEfectivo'],
+    'estado', 'creadoPor', 'creadoEn', 'editadoPor', 'editadoEn', 'productos', 'sede', 'lineas', 'pagoEfectivo', 'ingreso'],
   Gastos: ['id', 'fecha', 'concepto', 'monto', 'pagadoDesde', 'estado', 'creadoPor', 'creadoEn', 'editadoPor', 'editadoEn', 'sede'],
   Inventario: ['id', 'fecha', 'producto', 'tipo', 'cantidad', 'nota', 'estado', 'creadoPor', 'creadoEn', 'editadoPor', 'editadoEn', 'sede'],
   Cierres: ['fecha', 'cerradoPor', 'cerradoEn', 'totalBruto', 'devoluciones', 'gastos', 'neto', 'efectivoCaja',
@@ -203,7 +203,7 @@ function manejar(req) {
   const sedes = leerSedes();
   if (a === 'login') {
     const s = resolverSede(user, req.sede, sedes);
-    return { ok: true, apiVersion: 9, usuario: { nombre: user.nombre, rol: user.rol || 'cajero', sede: user.admin ? '' : sedeUsuario(user, sedes) }, sedes, config: leerConfig(s, sedes) };
+    return { ok: true, apiVersion: 10, usuario: { nombre: user.nombre, rol: user.rol || 'cajero', sede: user.admin ? '' : sedeUsuario(user, sedes) }, sedes, config: leerConfig(s, sedes) };
   }
   if (a === 'getDay') {
     const s = resolverSede(user, req.sede, sedes);
@@ -213,7 +213,7 @@ function manejar(req) {
     const movs = leer('Inventario').filter(m => mismaSede(m.sede, s));
     const cierre = cierreDe(f, s, '');
     return {
-      ok: true, apiVersion: 9, sede: s,
+      ok: true, apiVersion: 10, sede: s,
       cierres: cierresDe(f, s).map(limpiar),
       registros: regs.filter(r => r.fecha === f).map(limpiar),
       gastos: leer('Gastos').filter(g => g.fecha === f && mismaSede(g.sede, s)).map(limpiar),
@@ -398,9 +398,17 @@ function aplicarOps(ops, user, sedes) {
     ops.forEach(op => {
       if (!op || !op.opId || !op.data) return;
       if (cache.get('op_' + op.opId)) { hechos.push(op.opId); return; } // ya aplicada (reintento)
-      const d = op.data;
+      let d = op.data;
+      // "Entraron ahora": solo cambia la hora de entrada de una venta que ya está en la planilla (también lo puede hacer el control)
+      const marca = op.kind === 'registro' && !!d.marcaIngreso;
+      if (marca) {
+        const prev = leer('Registros').filter(r => String(r.id) === String(d.id))[0];
+        if (!prev) return rechazar(op, 'Esa venta todavía no llega a la planilla; marca la entrada de nuevo en un rato');
+        d = Object.assign({}, prev, { entrada: String(d.entrada || prev.entrada), salida: String(d.salida || ''), ingreso: String(d.ingreso || '') });
+        op.data = d;
+      }
       const s = d.sede ? (sedes.filter(x => mismaSede(x, d.sede))[0] || '') : resolverSede(user, null, sedes);
-      if (user.rol === 'control') return rechazar(op, 'Un usuario de control no puede registrar cambios');
+      if (user.rol === 'control' && !marca) return rechazar(op, 'Un usuario de control no puede registrar cambios');
       if (user.rol === 'adminlugar' && op.kind !== 'inventario') return rechazar(op, 'Un administrador de lugar solo puede anotar inventario');
       if (!s) return rechazar(op, 'Lugar desconocido');
       if (!puedeSede(user, s, sedes)) return rechazar(op, 'Sin permiso para ese lugar');
