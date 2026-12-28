@@ -416,7 +416,7 @@ function turnosDe(regs) {
       const k = String(l.color) + '|' + l.minutos;
       if (!grupos[k]) {
         grupos[k] = { id: v.id + '#' + slug(l.color) + '-' + l.minutos, v, l: { nombre: l.nombre }, cant: 0, color: l.color, rot: !!l.rot, minutos: +l.minutos,
-          entrada: v.entrada, salida: sumarMin(v.entrada, +l.minutos), nombre: v.nombre, nombres: [] };
+          entrada: entradaEf(v), salida: sumarMin(entradaEf(v), +l.minutos), nombre: v.nombre, nombres: [] };
         out.push(grupos[k]);
       }
       const g = grupos[k];
@@ -439,7 +439,7 @@ function turnosActivos(excluirVenta) {
 }
 function estadoTurno(t) {
   if (t.v.fecha && t.v.fecha !== hoy()) return { cls: 'fin', txt: '', corto: '', pct: null };
-  if (esperaIngreso(t.v)) return { cls: 'prox espera', txt: 'Esperando que entren', corto: String(t.minutos), pct: 0 };
+  if (esperaIngreso(t.v)) { const q = Math.max(1, Math.ceil(((minutosDe(t.v.entrada) + LIMITE_ENTRADA) * 60 - segAhora()) / 60)); return { cls: 'prox espera', txt: 'Esperando que entren (parte solo en ' + q + ' min)', corto: String(t.minutos), pct: 0 }; }
   const now = segAhora(), ent = segEnt(t), sal = segSal(t);
   if (now < ent) return { cls: 'prox', txt: 'Entran a las ' + t.entrada, corto: t.entrada, pct: 0 };
   if (now < sal) {
@@ -741,7 +741,7 @@ async function guardarVenta() {
     rec.pagoEfectivo = ef;
   } else rec.pagoEfectivo = '';
   if (!prev) rec.ingreso = conTiempo && S.fecha === hoy() && modoControl() ? 'pendiente' : '';
-  else if (!conTiempo && esperaIngreso(rec)) rec.ingreso = '';
+  else if (!conTiempo && rec.ingreso === 'pendiente') rec.ingreso = '';
   if (prev) { rec.editadoPor = S.user.nombre; rec.editadoEn = nowLocal(); }
   else { rec.creadoPor = S.user.nombre; rec.creadoEn = nowLocal(); }
   const pul = resumenPulseras(lineas);
@@ -781,7 +781,18 @@ function modoControl() {
   if ((+S.apiServ || 0) < 10) return false;
   return S.hayControl != null ? S.hayControl : !!LS.get('pa_ctrl_' + slug(S.sede), false);
 }
-const esperaIngreso = v => !!v && v.ingreso === 'pendiente';
+// El control tiene LIMITE_ENTRADA minutos desde la venta para marcar "Entraron ahora".
+// Si no marca, el tiempo parte solo al cumplirse ese plazo (y suena el aviso de salida como siempre).
+const LIMITE_ENTRADA = 15;
+const sinMarca = v => !!v && (!v.ingreso || v.ingreso === 'pendiente');
+function esperaIngreso(v) {
+  if (!sinMarca(v) || v.estado === 'anulado' || (v.fecha && v.fecha !== hoy()) || !v.entrada) return false;
+  if (v.ingreso !== 'pendiente' && !modoControl()) return false;
+  if (!(Calc.lineasDe(v).some(l => +l.minutos > 0))) return false;
+  return segAhora() < (minutosDe(v.entrada) + LIMITE_ENTRADA) * 60;
+}
+// Hora en que parte el tiempo: la marcada por el control, o la venta + el plazo si quedó pendiente y nadie marcó
+const entradaEf = v => v.ingreso === 'pendiente' ? sumarMin(v.entrada, LIMITE_ENTRADA) : v.entrada;
 function marcaIngresoOk() { return esControl() || esAdmin(); }
 /* Qué cambió cada persona en las ventas del día (lo saca del Historial de la planilla) */
 async function verEdiciones(persona) {
@@ -1582,7 +1593,7 @@ function tarjetaTurno(t) {
     ${anillo(e, t.color)}
     <div class="g-info"><b class="g-nom">Pulsera ${esc(String(t.color))}</b>
       <div class="tags"><span class="tag pul" style="--c:${colorHex(t.color)}"><i></i>${esc(t.l.nombre)}</span><span class="tag">${plural(t.cant, 'pulsera', 'pulseras')}</span></div>
-      <small>${esc(t.nombre)} · ${esc(e.txt)}${t.v.ingreso && !esperaIngreso(t.v) ? ' · entró ' + esc(String(t.v.ingreso).split(' ').pop()) : ''}</small>
+      <small>${esc(t.nombre)} · ${esc(e.txt)}${t.v.ingreso && !sinMarca(t.v) ? ' · entró ' + esc(String(t.v.ingreso).split(' ').pop()) : t.v.ingreso === 'pendiente' && !esperaIngreso(t.v) ? ' · nadie marcó la entrada' : ''}</small>
       ${esperaIngreso(t.v) && marcaIngresoOk() && S.fecha === hoy() ? `<button type="button" class="btn mini entro" data-act="entro" data-v="${t.v.id}">Entraron ahora</button>` : ''}</div>
   </article>`;
 }
