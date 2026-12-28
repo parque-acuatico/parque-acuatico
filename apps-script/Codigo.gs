@@ -12,13 +12,13 @@
  *  → Implementar → Administrar implementaciones → lápiz → Versión: Nueva versión → Implementar.
  */
 
-const ESQUEMA_VERSION = '9';
+const ESQUEMA_VERSION = '10';
 
 // IMPORTANTE: las columnas nuevas siempre se agregan AL FINAL para no desordenar los datos existentes.
 const HOJAS = {
   Registros: ['id', 'fecha', 'entrada', 'salida', 'personas', 'nombre', 'pulsera', 'minutos', 'calcetas',
     'medio', 'cuenta', 'precioPersona', 'precioCalceta', 'total', 'devolucion', 'devolucionDesde', 'obs',
-    'estado', 'creadoPor', 'creadoEn', 'editadoPor', 'editadoEn', 'productos', 'sede', 'lineas'],
+    'estado', 'creadoPor', 'creadoEn', 'editadoPor', 'editadoEn', 'productos', 'sede', 'lineas', 'pagoEfectivo'],
   Gastos: ['id', 'fecha', 'concepto', 'monto', 'pagadoDesde', 'estado', 'creadoPor', 'creadoEn', 'editadoPor', 'editadoEn', 'sede'],
   Inventario: ['id', 'fecha', 'producto', 'tipo', 'cantidad', 'nota', 'estado', 'creadoPor', 'creadoEn', 'editadoPor', 'editadoEn', 'sede'],
   Cierres: ['fecha', 'cerradoPor', 'cerradoEn', 'totalBruto', 'devoluciones', 'gastos', 'neto', 'efectivoCaja',
@@ -203,7 +203,7 @@ function manejar(req) {
   const sedes = leerSedes();
   if (a === 'login') {
     const s = resolverSede(user, req.sede, sedes);
-    return { ok: true, apiVersion: 8, usuario: { nombre: user.nombre, rol: user.rol || 'cajero', sede: user.admin ? '' : sedeUsuario(user, sedes) }, sedes, config: leerConfig(s, sedes) };
+    return { ok: true, apiVersion: 9, usuario: { nombre: user.nombre, rol: user.rol || 'cajero', sede: user.admin ? '' : sedeUsuario(user, sedes) }, sedes, config: leerConfig(s, sedes) };
   }
   if (a === 'getDay') {
     const s = resolverSede(user, req.sede, sedes);
@@ -213,7 +213,7 @@ function manejar(req) {
     const movs = leer('Inventario').filter(m => mismaSede(m.sede, s));
     const cierre = cierreDe(f, s, '');
     return {
-      ok: true, apiVersion: 8, sede: s,
+      ok: true, apiVersion: 9, sede: s,
       cierres: cierresDe(f, s).map(limpiar),
       registros: regs.filter(r => r.fecha === f).map(limpiar),
       gastos: leer('Gastos').filter(g => g.fecha === f && mismaSede(g.sede, s)).map(limpiar),
@@ -535,7 +535,7 @@ function describir(tipo, obj, prev) {
   let base;
   if (tipo === 'venta') {
     const prods = Calc.productosDe(obj).map(p => p.nombre + ' ×' + p.cant).join(', ');
-    base = obj.nombre + ' · ' + [textoLineas(obj), prods].filter(String).join(' · ') + ' · ' + obj.medio + ' · $' + obj.total;
+    base = obj.nombre + ' · ' + [textoLineas(obj), prods].filter(String).join(' · ') + ' · ' + Calc.textoPago(obj) + ' · $' + obj.total;
   } else if (tipo === 'gasto') {
     base = obj.concepto + ' · $' + obj.monto + ' · ' + obj.pagadoDesde;
   } else if (tipo === 'inventario') {
@@ -983,7 +983,7 @@ function archivoDelDia(fecha, sede, actual) {
   regs.forEach(x => {
     V.push([
       x.entrada, x.nombre, textoLineas(x), Calc.lineasDe(x).reduce((s, l) => s + (+l.cant), 0),
-      Calc.productosDe(x).map(p => p.nombre + ' ×' + p.cant).join(', '), x.medio,
+      Calc.productosDe(x).map(p => p.nombre + ' ×' + p.cant).join(', '), Calc.textoPago(x),
       num(x.total), num(x.devolucion) || '',
       (x.estado === 'anulado' ? 'ANULADA. ' : '') + (x.obs || ''),
       x.creadoPor + (x.editadoPor ? ' (editó ' + x.editadoPor + ')' : '')
@@ -1073,6 +1073,19 @@ function ahora() {
   }
 
   /** Productos de una venta: [{id, nombre, cant, precio}]. Las antiguas solo tienen calcetas. */
+  // Cuánto se pagó con cada medio. Un pago "Mixto" reparte el total: pagoEfectivo en efectivo y el resto con débito.
+  function pagosDe(v) {
+    const t = +v.total || 0, m = v.medio || 'Efectivo';
+    if (m !== 'Mixto') return { [m]: t };
+    const ef = Math.max(0, Math.min(t, Math.round(+v.pagoEfectivo || 0)));
+    return { 'Efectivo': ef, 'Débito': t - ef };
+  }
+  // Texto del pago para mostrar: "Efectivo $20.000 + Débito $8.000"
+  function textoPago(v, fmt) {
+    const f = fmt || (n => '$' + Math.round(n).toString().replace(/\B(?=(\d{3})+(?!\d))/g, '.'));
+    if ((v.medio || 'Efectivo') !== 'Mixto') return v.medio || 'Efectivo';
+    const pg = pagosDe(v); return 'Efectivo ' + f(pg['Efectivo']) + ' + Débito ' + f(pg['Débito']);
+  }
   function productosDe(r) {
     const a = parse(r && r.productos);
     if (Array.isArray(a)) return a.filter(p => p && +p.cant > 0);
@@ -1169,7 +1182,7 @@ function ahora() {
       }
       const pp = persona(v.creadoPor), t = +v.total || 0;
       pp.ventas++; pp.monto += t - (+v.devolucion || 0);
-      if ((v.medio || 'Efectivo') === 'Efectivo') pp.efectivo += t; else if (v.medio === 'Débito') pp.debito += t; else pp.otros += t;
+      const pg = pagosDe(v); Object.keys(pg).forEach(m => { if (m === 'Efectivo') pp.efectivo += pg[m]; else if (m === 'Débito') pp.debito += pg[m]; else pp.otros += pg[m]; });
       pp.devol += +v.devolucion || 0;
       lineasDe(v).forEach(l => { pp.pulseras += +l.cant; if (l.gratis) pp.gratis += +l.cant; });
       if (v.editadoPor) persona(v.editadoPor).editadas++;
@@ -1178,8 +1191,7 @@ function ahora() {
     vivos.forEach(v => {
       const t = +v.total || 0;
       r.bruto += t;
-      const medio = v.medio || 'Efectivo';
-      r.porMedio[medio] = (r.porMedio[medio] || 0) + t;
+      const pg = pagosDe(v); Object.keys(pg).forEach(m => { r.porMedio[m] = (r.porMedio[m] || 0) + pg[m]; });
       lineasDe(v).forEach(l => {
         const k = l.id;
         if (!r.porEntrada[k]) r.porEntrada[k] = { nombre: l.nombre, cant: 0, monto: 0, gratis: !!l.gratis };
@@ -1220,7 +1232,7 @@ function ahora() {
     return r;
   }
 
-  const api = { lineasDe, productosDe, totalVenta, consumosDe, rotasDe, stockDia, stockAntes, resumen };
+  const api = { lineasDe, productosDe, pagosDe, textoPago, totalVenta, consumosDe, rotasDe, stockDia, stockAntes, resumen };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.Calc = api;
 })(typeof globalThis !== 'undefined' ? globalThis : this);

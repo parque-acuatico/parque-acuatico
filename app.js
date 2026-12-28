@@ -590,14 +590,16 @@ function nuevaVenta() {
     obs: '', colorRot: '', colorManual: false, devolucion: '', orig: null, abrir: '', colores: {}
   };
 }
+// Pago con efectivo y débito a la vez: necesita que el servidor guarde la columna pagoEfectivo (apiVersion 9)
+function mixtoOk() { const m = S.config.medios_pago; return m.indexOf('Efectivo') >= 0 && m.indexOf('Débito') >= 0 && (DEMO || (+S.apiServ || 0) >= 9); }
 function ventaDesde(v) {
   const ents = {}, prods = {};
   Calc.lineasDe(v).forEach(l => { ents[l.id] = (ents[l.id] || 0) + (+l.cant); });
   Calc.productosDe(v).forEach(p => { prods[p.id] = (prods[p.id] || 0) + (+p.cant); });
   const rot = Calc.lineasDe(v).find(l => l.rot && l.color);
-  const medio = S.config.medios_pago.indexOf(v.medio) >= 0 ? v.medio : S.config.medios_pago[0];
+  const medio = S.config.medios_pago.indexOf(v.medio) >= 0 || (v.medio === 'Mixto' && mixtoOk()) ? v.medio : S.config.medios_pago[0];
   return {
-    nombre: v.nombre || '', ents, prods, medio, entrada: v.entrada, entradaAuto: false, obs: v.obs || '',
+    nombre: v.nombre || '', ents, prods, medio, pagoEf: v.medio === 'Mixto' ? String(+v.pagoEfectivo || '') : '', entrada: v.entrada, entradaAuto: false, obs: v.obs || '',
     colorRot: rot ? rot.color : '', colorManual: !!rot, devolucion: +v.devolucion ? String(v.devolucion) : '',
     orig: { lineas: Calc.lineasDe(v), productos: Calc.productosDe(v), medio: v.medio }, abrir: '', colores: {}
   };
@@ -691,7 +693,7 @@ function cfFila(izq, der, color) {
 function detalleVenta(rec, extra) {
   const ls = Calc.lineasDe(rec).map(l => cfFila(l.cant + ' × ' + esc(l.nombre) + (l.color ? ` <small>pulsera ${esc(l.color)}</small>` : ''), l.gratis ? 'Gratis' : fmt(l.cant * l.precio), l.color));
   const ps = Calc.productosDe(rec).map(p => cfFila(p.cant + ' × ' + esc(p.nombre), fmt(p.cant * p.precio)));
-  return `<div class="cf-total"><b>${fmt(rec.total)}</b><small>${esc(rec.medio)}${rec.devolucion ? ' · devolución ' + fmt(rec.devolucion) : ''}</small></div>
+  return `<div class="cf-total"><b>${fmt(rec.total)}</b><small>${esc(Calc.textoPago(rec, fmt))}${rec.devolucion ? ' · devolución ' + fmt(rec.devolucion) : ''}</small></div>
     <ul class="cf-lista">${ls.concat(ps).join('')}</ul>${extra || ''}`;
 }
 
@@ -728,6 +730,12 @@ async function guardarVenta() {
     estado: prev ? prev.estado : 'ok'
   });
   rec.total = Calc.totalVenta(rec);
+  if (f.medio === 'Mixto') {
+    const ef = enteroDe(f.pagoEf) || 0;
+    if (ef <= 0) return toast('Escribe cuánto pagan en efectivo', 'err');
+    if (ef >= rec.total) return toast('El efectivo debe ser menor que el total (' + fmt(rec.total) + '). Si pagan todo en efectivo, elige Efectivo', 'err');
+    rec.pagoEfectivo = ef;
+  } else rec.pagoEfectivo = '';
   if (prev) { rec.editadoPor = S.user.nombre; rec.editadoEn = nowLocal(); }
   else { rec.creadoPor = S.user.nombre; rec.creadoEn = nowLocal(); }
   const pul = resumenPulseras(lineas);
@@ -1475,7 +1483,12 @@ function vistaVender() {
 
   <section class="paso" data-key="s-pago">
     <h2 class="paso-h"><span class="paso-n">2</span>¿Cómo pagan?</h2>
-    <div class="tiles medios" style="--n:${c.medios_pago.length}">${c.medios_pago.map(m => `<button type="button" class="tile pago ${f.medio === m ? 'on' : ''}" data-act="set" data-f="medio" data-v="${esc(m)}">${ICON[sinTildes(m)] || ICON.efectivo}<b>${esc(m)}</b></button>`).join('')}</div>
+    <div class="tiles medios" style="--n:${c.medios_pago.length + (mixtoOk() ? 1 : 0)}">${c.medios_pago.map(m => `<button type="button" class="tile pago ${f.medio === m ? 'on' : ''}" data-act="set" data-f="medio" data-v="${esc(m)}">${ICON[sinTildes(m)] || ICON.efectivo}<b>${esc(m)}</b></button>`).join('')}${mixtoOk() ? `<button type="button" class="tile pago ${f.medio === 'Mixto' ? 'on' : ''}" data-act="set" data-f="medio" data-v="Mixto">${ICON.efectivo}<b>Efectivo y débito</b></button>` : ''}</div>
+    ${f.medio === 'Mixto' ? (() => { const tot = totalCarrito(), ef = enteroDe(f.pagoEf) || 0, deb = tot - ef; return `<div class="ajuste mixto" data-key="aj-mixto">
+      <label class="lbl" for="f-pagoef">¿Cuánto pagan en efectivo?</label>
+      <input id="f-pagoef" class="inp" data-field="pagoEf" inputmode="numeric" value="${esc(f.pagoEf || '')}" placeholder="$0" autocomplete="off">
+      <p class="mixto-deb ${ef > 0 && deb <= 0 ? 'err' : ''}">${ef > 0 && deb <= 0 ? 'El efectivo no puede ser igual o mayor que el total (' + fmt(tot) + ').' : `Con débito: <b>${fmt(Math.max(0, deb))}</b> <small>pásalo por la máquina</small>`}</p>
+    </div>`; })() : ''}
     ${f.abrir === 'nota' || f.nombre || f.obs || prev ? `<div class="ajuste" data-key="aj-nota">
       <label class="lbl" for="f-nombre">Nombre o referencia</label>
       <input id="f-nombre" class="inp" data-field="nombre" value="${esc(f.nombre)}" placeholder="Ej: familia del quitasol azul" autocomplete="off" autocapitalize="sentences" enterkeyhint="done">
@@ -1534,7 +1547,7 @@ function filaVenta(x) {
       ${Calc.rotasDe(x).length ? `<small class="g-dev">Pulseras rotas: ${esc(textoRotas(x))}</small>` : ''}
       ${x.obs ? `<small class="g-obs">${esc(x.obs)}</small>` : ''}
       <small class="g-quien">${esc(quien)}</small></div>
-    <div class="g-monto"><b>${fmt(x.total)}</b><small>${esc(x.medio)}</small></div>
+    <div class="g-monto"><b>${fmt(x.total)}</b><small>${esc(Calc.textoPago(x, fmt))}</small></div>
   </article>`;
 }
 function bloque(titulo, n, html, key) {
@@ -2335,7 +2348,7 @@ document.addEventListener('input', e => {
   if (t.dataset.field && S.venta) {
     S.venta[t.dataset.field] = t.value;
     if (t.dataset.field === 'entrada') { S.venta.entradaAuto = false; if (!S.venta.colorManual) S.venta.colorRot = ''; }
-    if (t.dataset.field === 'entrada' || t.dataset.field === 'devolucion') renderTab();
+    if (t.dataset.field === 'entrada' || t.dataset.field === 'devolucion' || t.dataset.field === 'pagoEf') renderTab();
   }
   if (t.dataset.gfield) S.gform[t.dataset.gfield] = t.value;
   if (t.dataset.ifield) S.iform[t.dataset.ifield] = t.value;

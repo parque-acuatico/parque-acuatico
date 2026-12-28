@@ -599,3 +599,7 @@ main { max-width: 720px; margin: 0 auto; padding: 8px 16px 16px; }
 .cp-l .dif { margin-left: auto; }
 .caja-p .btn.mini { margin-top: 8px; }
 .btn.mini { width: auto; min-height: 38px; padding: 0 14px; margin: 0; font-size: 14px; flex: none; }
+.mixto-deb { margin: 8px 0 0; font-size: 15px; }
+.mixto-deb small { color: var(--muted); margin-left: 4px; }
+.mixto-deb.err { color: var(--err); font-weight: 700; }
+.g-monto small { display: block; max-width: 150px; }
