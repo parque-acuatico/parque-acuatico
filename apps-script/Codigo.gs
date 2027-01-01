@@ -12,7 +12,7 @@
  *  → Implementar → Administrar implementaciones → lápiz → Versión: Nueva versión → Implementar.
  */
 
-const ESQUEMA_VERSION = '11';
+const ESQUEMA_VERSION = '12';
 
 // IMPORTANTE: las columnas nuevas siempre se agregan AL FINAL para no desordenar los datos existentes.
 const HOJAS = {
@@ -39,6 +39,7 @@ const COLUMNAS_NUMERO = ['personas', 'minutos', 'calcetas', 'precioPersona', 'pr
   'cantidad', 'precio', 'aviso_bajo', 'orden', 'efectivo', 'debito', 'ventaEntradas', 'ventaProductos'];
 
 const SEDES_INICIALES = ['Licán Ray', 'Pucón', 'Villarrica'];
+const LUGARES_LICENCIA = ['Chauquén'];
 const COLORES_MEDIA = 'Verde,Azul,Roja,Amarilla,Naranja,Morada,Rosada,Blanca';
 
 // [clave, valor, descripción, sede (vacío = todos los lugares)]
@@ -116,6 +117,11 @@ function asegurarEsquema(forzar) {
   // Lugares
   const shS = ss.getSheetByName('Sedes');
   if (shS.getLastRow() < 2) SEDES_INICIALES.forEach((s, i) => escribirFila(shS, HOJAS.Sedes, i + 2, { nombre: s, activo: 'si', orden: i + 1 }));
+  // Lugares agregados por el proveedor (licencia). Se suman una vez; después se abren o cierran desde Ajustes.
+  LUGARES_LICENCIA.forEach(n => {
+    const ya = leer('Sedes').some(x => mismaSede(x.nombre, n));
+    if (!ya) escribirFila(shS, HOJAS.Sedes, Math.max(shS.getLastRow(), 1) + 1, { nombre: n, activo: 'si', orden: shS.getLastRow() });
+  });
   const base = leerSedes()[0] || SEDES_INICIALES[0];
 
   // Lo registrado antes de tener varios lugares queda en el primer lugar (Licán Ray)
