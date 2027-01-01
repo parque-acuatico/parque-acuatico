@@ -784,11 +784,13 @@ function modoControl() {
 // En lugares con control, una venta nueva con tiempo espera (sin reloj ni aviso) hasta que el control marque
 // "Entraron ahora", a la hora que sea. El tiempo parte desde esa marca, no desde la venta.
 const sinMarca = v => !!v && (!v.ingreso || v.ingreso === 'pendiente');
+// Ventas pendientes de antes del cambio (1 de enero, 17:50): siguen la regla anterior, el tiempo partió solo a los 15 min.
+const reglaVieja = v => v.ingreso === 'pendiente' && (String(v.fecha) < '2027-01-01' || (String(v.fecha) === '2027-01-01' && minutosDe(v.entrada) < 17 * 60 + 50));
 function esperaIngreso(v) {
-  if (!v || v.ingreso !== 'pendiente' || v.estado === 'anulado' || (v.fecha && v.fecha !== hoy()) || !v.entrada) return false;
+  if (!v || v.ingreso !== 'pendiente' || reglaVieja(v) || v.estado === 'anulado' || (v.fecha && v.fecha !== hoy()) || !v.entrada) return false;
   return Calc.lineasDe(v).some(l => +l.minutos > 0);
 }
-const entradaEf = v => v.entrada;
+const entradaEf = v => reglaVieja(v) ? sumarMin(v.entrada, 15) : v.entrada;
 function marcaIngresoOk() { return esControl() || esAdmin(); }
 /* Qué cambió cada persona en las ventas del día (lo saca del Historial de la planilla) */
 async function verEdiciones(persona) {
