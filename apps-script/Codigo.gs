@@ -755,6 +755,7 @@ function guardarAdmin(user, tipo, it, original) {
       const sedes = leer('Sedes').filter(x => String(x.nombre).trim());
       const orig = original ? sedes.filter(x => String(x.nombre).trim() === String(original).trim())[0] : null;
       const nombre = orig ? String(orig.nombre).trim() : String(it.nombre || '').trim().replace(/\s+/g, ' ');
+      if (!orig) throw new Error('Para agregar un lugar nuevo, contacta al proveedor del sistema');
       if (!nombre) throw new Error('Escribe el nombre del lugar');
       if (!orig && sedes.some(x => mismaSede(x.nombre, nombre))) throw new Error('Ese lugar ya existe');
       const activo = it.activo !== false;

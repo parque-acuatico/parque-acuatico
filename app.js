@@ -2250,7 +2250,7 @@ function vistaAjustes() {
   <section class="card" data-key="adm-lugares">
     <h2 class="card-h">Lugares</h2>
     ${listaAdm('sede', d.sedes, x => x.activo, x => filaAdm('sede', x.nombre, esc(x.nombre), x.activo ? 'Abierto' : '<em>Cerrado</em>', `<span class="adm-ic">${ICON.pin}</span>`, !x.activo), 'cerrados')}
-    ${botonNuevo('sede', 'Agregar lugar')}
+    <p class="ayuda">Para sumar un lugar nuevo, contacta al proveedor del sistema.</p>
   </section>
 
   <section class="card" data-key="adm-cfg">
