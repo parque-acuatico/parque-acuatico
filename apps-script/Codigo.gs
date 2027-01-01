@@ -39,7 +39,30 @@ const COLUMNAS_NUMERO = ['personas', 'minutos', 'calcetas', 'precioPersona', 'pr
   'cantidad', 'precio', 'aviso_bajo', 'orden', 'efectivo', 'debito', 'ventaEntradas', 'ventaProductos'];
 
 const SEDES_INICIALES = ['Licán Ray', 'Pucón', 'Villarrica'];
-const LUGARES_LICENCIA = ['Chauquén'];
+/* Lugares que agrega el proveedor (licencia), cada uno con sus propias entradas.
+ * Al sumarse un lugar por primera vez, lo que estaba para "todos los lugares" queda solo en los lugares que ya existían,
+ * así el lugar nuevo ve únicamente sus entradas y ningún producto. */
+const LUGARES_LICENCIA = [
+  { nombre: 'Chauquén', entradas: [
+    { id: 'chq_media', nombre: '½ hora', precio: 6000, minutos: 30, color: 'rotativo', gratis: 'no', activo: 'si', orden: 1, nota: '' },
+    { id: 'chq_hora', nombre: '1 hora', precio: 10000, minutos: 60, color: 'Dorada', gratis: 'no', activo: 'si', orden: 2, nota: '' },
+    { id: 'chq_full', nombre: 'Full day', precio: 0, minutos: 0, color: 'Plateada', gratis: 'no', activo: 'no', orden: 3, nota: 'Precio por confirmar: ponlo y actívala en Ajustes' }
+  ] }
+];
+function agregarLugaresLicencia(shS) {
+  LUGARES_LICENCIA.forEach(L => {
+    const sedes = leer('Sedes').filter(x => String(x.nombre).trim());
+    if (sedes.some(x => mismaSede(x.nombre, L.nombre))) return;
+    const antes = sedes.map(x => String(x.nombre).trim()).join(', ');
+    ['Entradas', 'Productos'].forEach(h => leer(h).filter(x => String(x.id).trim()).forEach(x => {
+      const l = sinTildes(x.sedes);
+      if (!l || l === 'todas' || l === 'todos') upsertFila(h, o => String(o.id).trim() === String(x.id).trim(), { sedes: antes });
+    }));
+    const ids = leer('Entradas').map(x => String(x.id).trim());
+    (L.entradas || []).forEach(e => { if (ids.indexOf(e.id) < 0) upsertFila('Entradas', o => String(o.id).trim() === e.id, Object.assign({}, e, { sedes: L.nombre })); });
+    escribirFila(shS, HOJAS.Sedes, Math.max(shS.getLastRow(), 1) + 1, { nombre: L.nombre, activo: 'si', orden: sedes.length + 1 });
+  });
+}
 const COLORES_MEDIA = 'Verde,Azul,Roja,Amarilla,Naranja,Morada,Rosada,Blanca';
 
 // [clave, valor, descripción, sede (vacío = todos los lugares)]
@@ -117,11 +140,6 @@ function asegurarEsquema(forzar) {
   // Lugares
   const shS = ss.getSheetByName('Sedes');
   if (shS.getLastRow() < 2) SEDES_INICIALES.forEach((s, i) => escribirFila(shS, HOJAS.Sedes, i + 2, { nombre: s, activo: 'si', orden: i + 1 }));
-  // Lugares agregados por el proveedor (licencia). Se suman una vez; después se abren o cierran desde Ajustes.
-  LUGARES_LICENCIA.forEach(n => {
-    const ya = leer('Sedes').some(x => mismaSede(x.nombre, n));
-    if (!ya) escribirFila(shS, HOJAS.Sedes, Math.max(shS.getLastRow(), 1) + 1, { nombre: n, activo: 'si', orden: shS.getLastRow() });
-  });
   const base = leerSedes()[0] || SEDES_INICIALES[0];
 
   // Lo registrado antes de tener varios lugares queda en el primer lugar (Licán Ray)
@@ -156,6 +174,7 @@ function asegurarEsquema(forzar) {
   // Usuarios de ejemplo solo en instalación nueva
   const us = ss.getSheetByName('Usuarios');
   if (us.getLastRow() < 2) us.getRange(2, 1, 2, 5).setValues([['Usuario 1', '1111', 'admin', 'si', ''], ['Usuario 2', '2222', 'cajero', 'si', base]]);
+  agregarLugaresLicencia(shS);
   cache.put('esquema', ESQUEMA_VERSION, 21600);
 }
 
