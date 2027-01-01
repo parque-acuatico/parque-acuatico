@@ -613,3 +613,8 @@ main { max-width: 720px; margin: 0 auto; padding: 8px 16px 16px; }
 .ed p { margin: 6px 0 0; }
 .ed p span { display: inline-block; min-width: 52px; font-weight: 700; color: var(--muted); margin-right: 6px; }
 .ed ul { margin: 6px 0 0; padding-left: 18px; }
+.mc-btns { display: grid; grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); gap: 10px; }
+.btn.mc { display: grid; grid-template-columns: auto 1fr; grid-template-rows: auto auto; align-items: center; column-gap: 10px; text-align: left; padding: 12px 14px; min-height: 64px; }
+.btn.mc i { grid-row: 1 / 3; width: 26px; height: 26px; border-radius: 50%; background: var(--c); box-shadow: inset 0 0 0 2px rgba(0,0,0,.12); }
+.btn.mc b { font-size: 17px; }
+.btn.mc small { color: var(--muted); font-weight: 600; }

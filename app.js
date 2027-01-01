@@ -439,7 +439,7 @@ function turnosActivos(excluirVenta) {
 }
 function estadoTurno(t) {
   if (t.v.fecha && t.v.fecha !== hoy()) return { cls: 'fin', txt: '', corto: '', pct: null };
-  if (esperaIngreso(t.v)) { const q = Math.max(1, Math.ceil(((minutosDe(t.v.entrada) + LIMITE_ENTRADA) * 60 - segAhora()) / 60)); return { cls: 'prox espera', txt: 'Esperando que entren (parte solo en ' + q + ' min)', corto: String(t.minutos), pct: 0 }; }
+  if (esperaIngreso(t.v)) { const q = Math.max(0, Math.floor((segAhora() - minutosDe(t.v.entrada) * 60) / 60)); return { cls: 'prox espera', txt: 'Esperando que entren' + (q > 0 ? ' · vendida hace ' + q + ' min' : ''), corto: String(t.minutos), pct: 0 }; }
   const now = segAhora(), ent = segEnt(t), sal = segSal(t);
   if (now < ent) return { cls: 'prox', txt: 'Entran a las ' + t.entrada, corto: t.entrada, pct: 0 };
   if (now < sal) {
@@ -781,18 +781,14 @@ function modoControl() {
   if ((+S.apiServ || 0) < 10) return false;
   return S.hayControl != null ? S.hayControl : !!LS.get('pa_ctrl_' + slug(S.sede), false);
 }
-// El control tiene LIMITE_ENTRADA minutos desde la venta para marcar "Entraron ahora".
-// Si no marca, el tiempo parte solo al cumplirse ese plazo (y suena el aviso de salida como siempre).
-const LIMITE_ENTRADA = 15;
+// En lugares con control, una venta nueva con tiempo espera (sin reloj ni aviso) hasta que el control marque
+// "Entraron ahora", a la hora que sea. El tiempo parte desde esa marca, no desde la venta.
 const sinMarca = v => !!v && (!v.ingreso || v.ingreso === 'pendiente');
 function esperaIngreso(v) {
-  if (!sinMarca(v) || v.estado === 'anulado' || (v.fecha && v.fecha !== hoy()) || !v.entrada) return false;
-  if (v.ingreso !== 'pendiente' && !modoControl()) return false;
-  if (!(Calc.lineasDe(v).some(l => +l.minutos > 0))) return false;
-  return segAhora() < (minutosDe(v.entrada) + LIMITE_ENTRADA) * 60;
+  if (!v || v.ingreso !== 'pendiente' || v.estado === 'anulado' || (v.fecha && v.fecha !== hoy()) || !v.entrada) return false;
+  return Calc.lineasDe(v).some(l => +l.minutos > 0);
 }
-// Hora en que parte el tiempo: la marcada por el control, o la venta + el plazo si quedó pendiente y nadie marcó
-const entradaEf = v => v.ingreso === 'pendiente' ? sumarMin(v.entrada, LIMITE_ENTRADA) : v.entrada;
+const entradaEf = v => v.entrada;
 function marcaIngresoOk() { return esControl() || esAdmin(); }
 /* Qué cambió cada persona en las ventas del día (lo saca del Historial de la planilla) */
 async function verEdiciones(persona) {
@@ -814,24 +810,38 @@ async function verEdiciones(persona) {
     </div>`).join('')}</div>` : '<p class="cf-nota">No se encontró el detalle de las ediciones de este día.</p>';
   await hojaConfirmar({ titulo: 'Ediciones de ' + esc(persona), cuerpo, si: 'Listo', no: false });
 }
-async function marcarIngreso(id) {
-  const r = S.registros.find(x => x.id === id); if (!r || S.confirmando || !marcaIngresoOk() || !esperaIngreso(r)) return;
-  if (S.fecha !== hoy()) return;
+async function marcarIngreso(id) { return marcarIngresos([id]); }
+/* Marca la entrada de todas las ventas que esperan con pulsera de ese color */
+function esperandoPorColor() {
+  const out = {};
+  S.registros.filter(esperaIngreso).forEach(r => Calc.lineasDe(r).filter(l => l.color && +l.minutos > 0).forEach(l => {
+    const o = out[l.color] || (out[l.color] = { ids: [], cant: 0 });
+    if (o.ids.indexOf(r.id) < 0) o.ids.push(r.id);
+    o.cant += +l.cant || 0;
+  }));
+  return out;
+}
+async function marcarIngresos(ids, color) {
+  if (S.confirmando || !marcaIngresoOk() || S.fecha !== hoy()) return;
+  const regs = ids.map(id => S.registros.find(x => x.id === id)).filter(esperaIngreso);
+  if (!regs.length) return;
   const ent = ahoraHM();
-  const conTiempo = Calc.lineasDe(r).filter(l => +l.minutos > 0);
-  if (!conTiempo.length) return;
-  const sal = conTiempo.map(l => sumarMin(ent, +l.minutos)).sort();
-  const pul = Calc.lineasDe(r).filter(l => l.color).map(l => l.cant + ' ' + l.color);
+  const salDe = r => Calc.lineasDe(r).filter(l => +l.minutos > 0).map(l => sumarMin(ent, +l.minutos)).sort().pop();
+  const pulseras = regs.reduce((s, r) => s + Calc.lineasDe(r).filter(l => l.color && (!color || l.color === color)).reduce((a, l) => a + (+l.cant || 0), 0), 0);
+  const uno = regs.length === 1 ? regs[0] : null;
   const ok = await hojaConfirmar({
-    titulo: '¿Entraron al agua ahora?',
-    cuerpo: `<p class="cf-nota"><b>${esc(r.nombre)}</b>${pul.length ? ' · pulseras ' + esc(pul.join(', ')) : ''}.<br>El tiempo parte ahora (${ent}) y salen a las <b>${sal[sal.length - 1]}</b>.</p>`,
+    titulo: color ? '¿Entraron las pulseras ' + esc(color) + '?' : '¿Entraron al agua ahora?',
+    cuerpo: `<p class="cf-nota">${uno ? '<b>' + esc(uno.nombre) + '</b> · ' : plural(regs.length, 'venta', 'ventas') + ' · '}${plural(pulseras, 'pulsera', 'pulseras')}${color ? ' ' + esc(color) : ''}.<br>El tiempo parte ahora (${ent}) y salen a las <b>${salDe(regs[0])}</b>.</p>`,
     si: 'Sí, entraron', no: 'No'
   });
   if (!ok) return;
-  const rec = Object.assign({}, r, { entrada: ent, salida: sal[sal.length - 1], ingreso: S.user.nombre + ' ' + ent, sede: S.sede });
-  S.registros = upsertArr(S.registros, rec); saveDay();
-  if (!DEMO) { enqueue('registro', { id: rec.id, fecha: rec.fecha, sede: rec.sede, entrada: rec.entrada, salida: rec.salida, ingreso: rec.ingreso, marcaIngreso: true }); sync(); }
-  toast('Listo: el tiempo de ' + r.nombre + ' parte ahora', 'ok');
+  regs.forEach(r => {
+    const rec = Object.assign({}, r, { entrada: ent, salida: salDe(r), ingreso: S.user.nombre + ' ' + ent, sede: S.sede });
+    S.registros = upsertArr(S.registros, rec);
+    if (!DEMO) enqueue('registro', { id: rec.id, fecha: rec.fecha, sede: rec.sede, entrada: rec.entrada, salida: rec.salida, ingreso: rec.ingreso, marcaIngreso: true });
+  });
+  saveDay(); if (!DEMO) sync();
+  toast('Listo: el tiempo parte ahora' + (color ? ' para las pulseras ' + color : ''), 'ok');
   renderTab();
 }
 async function cambiarEstado(id, estado, rotas) {
@@ -1593,7 +1603,7 @@ function tarjetaTurno(t) {
     ${anillo(e, t.color)}
     <div class="g-info"><b class="g-nom">Pulsera ${esc(String(t.color))}</b>
       <div class="tags"><span class="tag pul" style="--c:${colorHex(t.color)}"><i></i>${esc(t.l.nombre)}</span><span class="tag">${plural(t.cant, 'pulsera', 'pulseras')}</span></div>
-      <small>${esc(t.nombre)} · ${esc(e.txt)}${t.v.ingreso && !sinMarca(t.v) ? ' · entró ' + esc(String(t.v.ingreso).split(' ').pop()) : t.v.ingreso === 'pendiente' && !esperaIngreso(t.v) ? ' · nadie marcó la entrada' : ''}</small>
+      <small>${esc(t.nombre)} · ${esc(e.txt)}${t.v.ingreso && !sinMarca(t.v) ? ' · entró ' + esc(String(t.v.ingreso).split(' ').pop()) : ''}</small>
       ${esperaIngreso(t.v) && marcaIngresoOk() && S.fecha === hoy() ? `<button type="button" class="btn mini entro" data-act="entro" data-v="${t.v.id}">Entraron ahora</button>` : ''}</div>
   </article>`;
 }
@@ -1655,6 +1665,7 @@ function vistaGrupos() {
       ${esAdmin() ? `<div><b>${cnt(R.recaudado)}</b><small>recaudado</small></div>` : ''}`}
     </section>
     ${bloque('En el agua', agua.length, agua.map(tarjetaTurno).join(''), 'b-agua')}
+    ${(() => { const pc = esHoy && marcaIngresoOk() ? esperandoPorColor() : {}; const cs = Object.keys(pc); return cs.length ? `<section class="bloque marcar-color" data-key="b-color"><h2 class="bloque-h">Marcar entrada por color</h2><p class="ayuda">Toca el color cuando ese grupo entre al agua; el tiempo parte en ese momento.</p><div class="mc-btns">${cs.map(c => `<button type="button" class="btn mc" data-act="entro-color" data-v="${esc(c)}" style="--c:${colorHex(c)}"><i></i><b>${esc(c)}</b><small>${plural(pc[c].cant, 'pulsera', 'pulseras')}</small></button>`).join('')}</div></section>` : ''; })()}
     ${bloque('Por entrar', prox.length, prox.map(tarjetaTurno).join(''), 'b-prox')}
     ${ctrl ? (esHoy ? '' : '<p class="muted" data-key="ctrl-otro">Aquí se ven los grupos de hoy.</p>') : `${personas.length > 1 ? `<section class="bloque" data-key="b-filtro"><h2 class="bloque-h">Ver ventas de</h2>${filtro}</section>` : ''}
     ${bloque(fp ? 'Ventas de ' + esc(fp) : 'Ventas del día', vivas.length, vivas.map(filaVenta).join(''), 'b-ventas')}
@@ -2340,6 +2351,7 @@ const ACT = {
   },
   anular(v) { cambiarEstado(v, 'anulado'); },
   entro(v) { marcarIngreso(v); },
+  'entro-color'(v) { const o = esperandoPorColor()[v]; if (o) marcarIngresos(o.ids, v); },
   'ver-ediciones'(v) { verEdiciones(v); },
   'anular-ok'(v, el) { cambiarEstado(el.dataset.f, 'anulado', v === 'rotas'); },
   'color-linea'(v, el) { S.venta.colores[el.dataset.f] = v; renderTab(); },
