@@ -1300,7 +1300,7 @@ function renderTab() {
   if (esControl() && S.tab !== 'grupos' && S.tab !== 'ajustes') S.tab = 'grupos';
   const vista = S.tab === 'vender' ? vistaVender() : S.tab === 'grupos' ? vistaGrupos() : S.tab === 'inventario' ? vistaInventario()
     : S.tab === 'caja' ? vistaCaja() : S.tab === 'ajustes' ? vistaAjustes() : vistaReportes();
-  const html = (S.tab === 'reportes' || S.tab === 'ajustes' ? '' : bannerServidor() + bannerCerrado()) + vista;
+  const html = bannerPendiente() + (S.tab === 'reportes' || S.tab === 'ajustes' ? '' : bannerServidor() + bannerCerrado()) + vista;
   const id = vistaId();
   if (main.dataset.vista !== id) { main.innerHTML = html; main.dataset.vista = id; }
   else morph(main, html);
@@ -1333,6 +1333,37 @@ function bannerCerrado() {
     <div><b>${lug ? 'Caja cerrada' : 'Tu caja está cerrada'}</b><small>${lug ? 'La cerró ' + esc(c.cerradoPor || '') + ' a las ' + esc(horaDe(c.cerradoEn)) + '. Este día ya no acepta cambios.' : 'La cerraste a las ' + esc(horaDe(c.cerradoEn)) + '. Ya no puedes vender ni cambiar tus ventas de este día.'}</small></div>
     ${linkArchivo('cerrado-link')}
   </div>`;
+}
+/* Registros que siguen solo en este teléfono: si pasan unos minutos sin subir, aviso fuerte para no cerrar la app */
+function bannerPendiente() {
+  if (DEMO) return '';
+  const q = getQueue(); if (!q.length) return '';
+  const t0 = q.map(o => Date.parse(String(o.ts || '').replace(' ', 'T'))).filter(n => !isNaN(n)).sort()[0];
+  const min = t0 ? (Date.now() - t0) / 60000 : 0;
+  if (min < 3 && S.syncState !== 'error') return '';
+  const desde = t0 ? new Date(t0).toTimeString().slice(0, 5) : '';
+  return `<div class="cerrado alerta-srv" data-key="pend-largo">
+    <span class="cerrado-ic">!</span>
+    <div><b>${plural(q.length, 'registro sin subir', 'registros sin subir')}${desde ? ' desde las ' + desde : ''}</b><small>Están guardados solo en este teléfono. No cierres la app ni el navegador: busca señal o WiFi y espera a que arriba diga "Guardado".</small></div>
+  </div>`;
+}
+/* Navegación privada: el navegador borra lo guardado al cerrar la pestaña, así que se pueden perder ventas */
+async function detectarPrivado() {
+  try {
+    if (navigator.storage && navigator.storage.getDirectory) await navigator.storage.getDirectory();
+  } catch (e) { if (/unknown transient reason/i.test(String(e && e.message))) return true; }
+  try { if (window.openDatabase && /Safari/.test(navigator.userAgent) && !/Chrome|CriOS|Android/.test(navigator.userAgent)) { window.openDatabase(null, null, null, null); } } catch (e) { return true; }
+  if (/Firefox/.test(navigator.userAgent) && !('serviceWorker' in navigator)) return true;
+  return false;
+}
+function avisoPrivado() {
+  if (DEMO || document.getElementById('privado')) return;
+  const d = document.createElement('div'); d.id = 'privado';
+  d.innerHTML = `<div class="privado-card"><span class="cerrado-ic">!</span>
+    <h2>Estás en navegación privada</h2>
+    <p>En este modo el navegador borra lo guardado al cerrar la pestaña, y se pueden perder ventas que todavía no se subieron.</p>
+    <p><b>Abre la app en una pestaña normal</b>, o mejor, agrégala a la pantalla de inicio:<br>iPhone: Safari → Compartir → "Agregar a inicio".<br>Android: Chrome → menú ⋮ → "Agregar a la pantalla principal".</p></div>`;
+  document.body.appendChild(d);
 }
 function bannerServidor() {
   if (!S.servidorViejo) return '';
@@ -2498,3 +2529,9 @@ if (S.user) { sync(); revisarAlertas(); pantallaEncendida(); } else cargarUsuari
 if ('serviceWorker' in navigator && location.protocol.startsWith('http')) {
   navigator.serviceWorker.register('sw.js').catch(() => { });
 }
+// Que el teléfono no borre por su cuenta lo guardado de la app, y avisar si está en navegación privada
+if (!DEMO) {
+  try { if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => { }); } catch (e) { }
+  detectarPrivado().then(p => { if (p) avisoPrivado(); }).catch(() => { });
+}
+window.addEventListener('beforeunload', e => { if (!DEMO && getQueue().length) { e.preventDefault(); e.returnValue = ''; } });
