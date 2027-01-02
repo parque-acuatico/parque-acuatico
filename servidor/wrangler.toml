@@ -14,7 +14,7 @@ crons = ["* * * * *"]
 [[d1_databases]]
 binding = "DB"
 database_name = "caja-parque"
-database_id = "PEGAR_AQUI_EL_ID_DE_LA_BASE_D1"
+database_id = "c2687159-ad81-428e-adfe-c8e0aa77bf6f"
 
 [[durable_objects.bindings]]
 name = "CAJA"
