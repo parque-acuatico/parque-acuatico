@@ -79,6 +79,8 @@
       else if (previo && previo[id] != null) { inicio = +previo[id]; fuente = 'anterior'; }
       const entradas = m.filter(x => x.tipo === 'ingreso').reduce((s, x) => s + (+x.cantidad || 0), 0);
       const ajustes = m.filter(x => x.tipo === 'ajuste').reduce((s, x) => s + (+x.cantidad || 0), 0);
+      // Sin conteo anterior pero llegó mercadería (o se contó): se parte de cero
+      if (inicio == null && (entradas || m.some(x => x.tipo === 'ajuste'))) { inicio = 0; fuente = 'cero'; }
       const vendidas = usados[id] || 0;
       res[id] = { inicio, fuente, entradas, ajustes, vendidas, queda: inicio == null ? null : inicio + entradas + ajustes - vendidas };
     });

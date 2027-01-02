@@ -1779,6 +1779,7 @@ function vistaInventario() {
 
   ${cerrado ? '' : `<section class="card" data-key="mov-form">
     <h2 class="card-h">Anotar en el inventario</h2>
+    ${S.fecha !== hoy() ? `<p class="aviso-dia" data-key="inv-otro-dia">Ojo: estás anotando en el <b>${esc(fechaLarga(S.fecha))}</b>, no hoy. Las ventas de ese día se descuentan de lo que anotes y el resultado pasa a los días siguientes. Para anotar lo de hoy, toca <b>Hoy</b> arriba.</p>` : ''}
     <p class="sub-t">¿Qué?</p>
     ${chips('producto', items.map(id => [id, id.indexOf('pulsera:') === 0 ? `<i class="chip-dot" style="background:${colorHex(id.slice(8))}"></i>${esc(id.slice(8))}` : esc(nombreItem(id))]), f.producto, 'iset')}
     <p class="sub-t">¿Qué pasó?</p>
