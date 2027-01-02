@@ -43,10 +43,16 @@
     return [];
   }
 
-  function totalVenta(v) {
+  function brutoVenta(v) {
     return lineasDe(v).reduce((s, l) => s + (+l.cant) * (+l.precio || 0), 0) +
       productosDe(v).reduce((s, p) => s + (+p.cant) * (+p.precio || 0), 0);
   }
+  /** Descuento que cuenta: solo si un administrador lo aprobó (o lo hizo él). */
+  function descuentoDe(v) {
+    if (String(v.descuentoEstado || '') !== 'aprobado') return 0;
+    return Math.min(Math.max(0, Math.round(+v.descuento || 0)), brutoVenta(v));
+  }
+  function totalVenta(v) { return brutoVenta(v) - descuentoDe(v); }
 
   /** Lo que una venta descuenta del inventario: productos y una pulsera por cada entrada. */
   function consumosDe(r) {
@@ -184,7 +190,7 @@
     return r;
   }
 
-  const api = { lineasDe, productosDe, pagosDe, textoPago, totalVenta, consumosDe, rotasDe, stockDia, stockAntes, resumen };
+  const api = { lineasDe, productosDe, pagosDe, textoPago, totalVenta, brutoVenta, descuentoDe, consumosDe, rotasDe, stockDia, stockAntes, resumen };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.Calc = api;
 })(typeof globalThis !== 'undefined' ? globalThis : this);

@@ -403,7 +403,9 @@ async function sync() {
         else if (o.kind === 'inventario') inv = upsertArr(inv, o.data);
         else if (o.kind === 'cierre') cierres = conCierre(cierres, Object.assign({}, cierres.find(c => personaDe(c) === personaDe(o.data)) || {}, o.data));
       });
+      avisarDescuentos(S.registros, regs);
       S.registros = regs; S.gastos = gas; S.inventario = inv; S.cierres = cierres;
+      if (d.descuentosPendientes) { const antes = (S.descPend || []).map(x => x.id); S.descPend = d.descuentosPendientes; if (S.descPend.some(x => antes.indexOf(x.id) < 0)) avisoDescuentoNuevo(); }
       if (d.stockPrevio) S.stockPrevio = d.stockPrevio;
       saveDay();
     }
@@ -529,6 +531,65 @@ function sonar() {
   }
   if (navigator.vibrate) { try { navigator.vibrate([400, 150, 400, 150, 700]); } catch (e) { } }
 }
+/* ---------- Descuentos: un trabajador lo pide, un administrador lo aprueba ---------- */
+function descuentosOk() { return DEMO || (+S.apiServ || 0) >= 11; }
+function notifSimple(titulo, cuerpo) {
+  try {
+    if (!('Notification' in window) || Notification.permission !== 'granted' || !navigator.serviceWorker) return;
+    navigator.serviceWorker.ready.then(reg => reg.showNotification(titulo, { body: cuerpo, tag: 'desc-' + titulo, renotify: true })).catch(() => { });
+  } catch (e) { }
+}
+// Al trabajador: su descuento fue aprobado o rechazado
+function avisarDescuentos(antes, ahora) {
+  if (!S.user) return;
+  const prev = {}; (antes || []).forEach(r => { if (r.descuentoEstado === 'pendiente') prev[r.id] = r; });
+  (ahora || []).forEach(r => {
+    if (!prev[r.id] || r.creadoPor !== S.user.nombre) return;
+    if (r.descuentoEstado === 'aprobado') { const m = 'Descuento aprobado en ' + r.nombre + ': cobra ' + fmt(r.total); toast(m, 'ok'); notifSimple('Descuento aprobado', m); sonar && sonar(); }
+    else if (r.descuentoEstado === 'rechazado') { const m = 'Descuento rechazado en ' + r.nombre + ': cobra ' + fmt(r.total); toast(m, 'err'); notifSimple('Descuento rechazado', m); sonar && sonar(); }
+  });
+  S.sinc_rapido = (ahora || []).some(r => r.descuentoEstado === 'pendiente' && r.creadoPor === S.user.nombre);
+}
+// Al administrador: llegó un pedido nuevo
+function avisoDescuentoNuevo() {
+  if (!esAdmin()) return;
+  const n = (S.descPend || []).length;
+  toast(n === 1 ? 'Te pidieron un descuento' : 'Tienes ' + n + ' descuentos por aprobar', 'ok');
+  notifSimple('Descuento por aprobar', n === 1 ? (S.descPend[0].creadoPor + ' pide ' + fmt(S.descPend[0].descuento) + ' en ' + S.descPend[0].nombre) : n + ' pedidos esperando');
+  try { if (navigator.vibrate) navigator.vibrate([120, 80, 120]); } catch (e) { }
+}
+function pendientesDesc() {
+  if (!esAdmin()) return [];
+  if (DEMO) return S.registros.filter(r => r.descuentoEstado === 'pendiente' && r.estado !== 'anulado');
+  return S.descPend || [];
+}
+function bannerDescuentos() {
+  const p = pendientesDesc(); if (!p.length) return '';
+  return `<button type="button" class="banner-desc" data-act="ver-desc" data-key="b-desc"><span class="cerrado-ic">%</span><span><b>${p.length === 1 ? '1 descuento por aprobar' : p.length + ' descuentos por aprobar'}</b><small>${esc(p[0].creadoPor)} pide ${fmt(p[0].descuento)} en ${esc(p[0].nombre)}${p[0].sede && p[0].sede !== S.sede ? ' (' + esc(p[0].sede) + ')' : ''}. Toca para revisar.</small></span></button>`;
+}
+async function revisarDescuento() {
+  const r = pendientesDesc()[0]; if (!r || S.confirmando) return;
+  const bruto = Calc.brutoVenta(r);
+  const v = await hojaConfirmar({
+    titulo: 'Descuento pedido por ' + esc(r.creadoPor),
+    cuerpo: `<p class="cf-nota"><b>${esc(r.nombre)}</b>${r.sede ? ' · ' + esc(r.sede) : ''} · ${esc(horaDe(r.creadoEn))}</p>` +
+      detalleVenta(Object.assign({}, r, { total: bruto })) +
+      `<p class="cf-nota">Pide <b>${fmt(r.descuento)}</b> de descuento: quedaría en <b>${fmt(bruto - r.descuento)}</b>.${r.descuentoMotivo ? '<br>Motivo: ' + esc(r.descuentoMotivo) : ''}</p>`,
+    si: 'Aprobar', no: 'Rechazar'
+  });
+  if (v == null) return;   // cerró sin decidir
+  const rec = Object.assign({}, r, { descuentoEstado: v ? 'aprobado' : 'rechazado', descuentoPor: S.user.nombre });
+  rec.total = Calc.totalVenta(rec);
+  if (DEMO) S.registros = upsertArr(S.registros, rec);
+  else {
+    S.descPend = (S.descPend || []).filter(x => x.id !== r.id);
+    if (rec.sede === S.sede && rec.fecha === S.fecha) S.registros = upsertArr(S.registros, rec);
+    enqueue('registro', Object.assign({}, rec)); saveDay(); sync();
+  }
+  toast(v ? 'Descuento aprobado: ' + r.creadoPor + ' cobra ' + fmt(rec.total) : 'Descuento rechazado', v ? 'ok' : 'err');
+  renderTab();
+  if (pendientesDesc().length) setTimeout(revisarDescuento, 400);
+}
 function pedirPermisoNotif() {
   try { if ('Notification' in window && Notification.permission === 'default') Notification.requestPermission(); } catch (e) { }
 }
@@ -610,7 +671,7 @@ async function pantallaEncendida() {
 function nuevaVenta() {
   return {
     nombre: '', ents: {}, prods: {}, medio: S.config.medios_pago[0], entrada: entradaPropuesta(), entradaAuto: true,
-    obs: '', colorRot: '', colorManual: false, devolucion: '', orig: null, abrir: '', colores: {}
+    obs: '', colorRot: '', colorManual: false, devolucion: '', orig: null, abrir: '', colores: {}, desc: '', descMot: ''
   };
 }
 // Pago con efectivo y débito a la vez: necesita que el servidor guarde la columna pagoEfectivo (apiVersion 9)
@@ -622,7 +683,7 @@ function ventaDesde(v) {
   const rot = Calc.lineasDe(v).find(l => l.rot && l.color);
   const medio = S.config.medios_pago.indexOf(v.medio) >= 0 || (v.medio === 'Mixto' && mixtoOk()) ? v.medio : S.config.medios_pago[0];
   return {
-    nombre: v.nombre || '', ents, prods, medio, pagoEf: v.medio === 'Mixto' ? String(+v.pagoEfectivo || '') : '', entrada: v.entrada, entradaAuto: false, obs: v.obs || '',
+    desc: +v.descuento ? String(v.descuento) : '', descMot: v.descuentoMotivo || '', nombre: v.nombre || '', ents, prods, medio, pagoEf: v.medio === 'Mixto' ? String(+v.pagoEfectivo || '') : '', entrada: v.entrada, entradaAuto: false, obs: v.obs || '',
     colorRot: rot ? rot.color : '', colorManual: !!rot, devolucion: +v.devolucion ? String(v.devolucion) : '',
     orig: { lineas: Calc.lineasDe(v), productos: Calc.productosDe(v), medio: v.medio }, abrir: '', colores: {}
   };
@@ -699,14 +760,14 @@ function hojaConfirmar(o) {
     </div>`;
     el.hidden = false; S.confirmando = true;
     requestAnimationFrame(() => el.classList.add('show'));
-    const tecla = e => { if (e.key === 'Escape') fin(false); };
+    const tecla = e => { if (e.key === 'Escape') fin(null); };
     const fin = v => {
       document.removeEventListener('keydown', tecla); el.onclick = null; S.confirmando = false;
       el.classList.remove('show'); setTimeout(() => { if (!el.classList.contains('show')) { el.hidden = true; el.innerHTML = ''; } }, REDUCE ? 0 : 300);
       res(v);
     };
     document.addEventListener('keydown', tecla);
-    el.onclick = e => { const b = e.target.closest('[data-cf]'); if (b) fin(b.dataset.cf === 'si'); else if (e.target === el) fin(false); };
+    el.onclick = e => { const b = e.target.closest('[data-cf]'); if (b) fin(b.dataset.cf === 'si'); else if (e.target === el) fin(null); };
     setTimeout(() => { const b = el.querySelector('[data-cf=si]'); if (b) b.focus(); }, 60);
   });
 }
@@ -717,8 +778,9 @@ function detalleVenta(rec, extra) {
   const ls = Calc.lineasDe(rec).map(l => cfFila(l.cant + ' × ' + esc(l.nombre) + (l.color ? ` <small>pulsera ${esc(l.color)}</small>` : ''), l.gratis ? 'Gratis' : fmt(l.cant * l.precio), l.color));
   const ps = Calc.productosDe(rec).map(p => cfFila(p.cant + ' × ' + esc(p.nombre), fmt(p.cant * p.precio)));
   return `<div class="cf-total"><b>${fmt(rec.total)}</b><small>${esc(Calc.textoPago(rec, fmt))}${rec.devolucion ? ' · devolución ' + fmt(rec.devolucion) : ''}</small></div>
-    <ul class="cf-lista">${ls.concat(ps).join('')}</ul>${extra || ''}`;
+    <ul class="cf-lista">${ls.concat(ps).join('')}${+rec.descuento ? cfFila('Descuento' + (rec.descuentoEstado === 'aprobado' ? '' : ' <small>(' + esc(textoEstadoDesc(rec)) + ')</small>') + (rec.descuentoMotivo ? ` <small>${esc(rec.descuentoMotivo)}</small>` : ''), '−' + fmt(rec.descuento)) : ''}</ul>${extra || ''}`;
 }
+const textoEstadoDesc = r => ({ pendiente: 'pendiente de aprobación', aprobado: 'aprobado' + (r.descuentoPor ? ' por ' + r.descuentoPor : ''), rechazado: 'rechazado' + (r.descuentoPor ? ' por ' + r.descuentoPor : '') })[r.descuentoEstado] || '';
 
 async function guardarVenta() {
   const previo = S.editId ? S.registros.find(x => x.id === S.editId) : null;
@@ -753,6 +815,16 @@ async function guardarVenta() {
     devolucion: dev, devolucionDesde: dev ? 'Efectivo' : '',
     estado: prev ? prev.estado : 'ok'
   });
+  const dsc = descuentosOk() ? Math.max(0, enteroDe(f.desc) || 0) : (prev ? +prev.descuento || 0 : 0);
+  if (dsc) {
+    if (dsc >= Calc.brutoVenta(rec)) return toast('El descuento no puede ser igual o mayor que el total', 'err');
+    if (!esAdmin() && !(f.descMot || '').trim()) { S.venta.abrir = 'desc'; renderTab(); return toast('Escribe el motivo del descuento para quien lo aprueba', 'err'); }
+    const mismo = prev && +prev.descuento === dsc;
+    rec.descuento = dsc; rec.descuentoMotivo = (f.descMot || '').trim();
+    if (esAdmin()) { rec.descuentoEstado = 'aprobado'; rec.descuentoPor = mismo && prev.descuentoPor ? prev.descuentoPor : S.user.nombre; }
+    else if (mismo && (prev.descuentoEstado === 'aprobado' || prev.descuentoEstado === 'rechazado')) { rec.descuentoEstado = prev.descuentoEstado; rec.descuentoPor = prev.descuentoPor; }
+    else { rec.descuentoEstado = 'pendiente'; rec.descuentoPor = ''; }
+  } else { rec.descuento = ''; rec.descuentoMotivo = ''; rec.descuentoEstado = ''; rec.descuentoPor = ''; }
   rec.total = Calc.totalVenta(rec);
   if (f.medio === 'Mixto') {
     const ef = enteroDe(f.pagoEf) || 0;
@@ -767,13 +839,15 @@ async function guardarVenta() {
   const pul = resumenPulseras(lineas);
   const ok = await hojaConfirmar({
     titulo: prev ? '¿Guardar los cambios de ' + esc(rec.nombre) + '?' : '¿Anotar esta venta?',
-    cuerpo: detalleVenta(rec, pul ? `<p class="cf-nota">Entregar: <b>${esc(pul)}</b></p>` : ''),
-    si: prev ? 'Sí, guardar' : 'Sí, anotar', no: 'Revisar'
+    cuerpo: detalleVenta(rec, (pul ? `<p class="cf-nota">Entregar: <b>${esc(pul)}</b></p>` : '') +
+      (rec.descuentoEstado === 'pendiente' ? `<p class="cf-nota aviso-desc">Pides un descuento de <b>${fmt(rec.descuento)}</b>: queda <b>pendiente</b> hasta que un administrador lo apruebe. Espera el aviso antes de cobrar: si lo aprueban cobras <b>${fmt(Calc.brutoVenta(rec) - rec.descuento)}</b>; si no, <b>${fmt(Calc.brutoVenta(rec))}</b>.</p>` : '')),
+    si: rec.descuentoEstado === 'pendiente' && !(prev && prev.descuentoEstado === 'pendiente') ? 'Sí, pedir descuento' : prev ? 'Sí, guardar' : 'Sí, anotar', no: 'Revisar'
   });
   if (!ok || bloqueado(dueno)) return;
   guardarLocal('registro', rec);
   const entrega = lineas.length ? ' · entrega ' + resumenPulseras(lineas) : '';
-  toast(prev ? 'Cambios guardados' : rec.nombre + entrega + ' · ' + fmt(rec.total), 'ok');
+  toast(rec.descuentoEstado === 'pendiente' && !(prev && prev.descuentoEstado === 'pendiente') ? 'Descuento pedido: espera el aviso de aprobación antes de cobrar' : prev ? 'Cambios guardados' : rec.nombre + entrega + ' · ' + fmt(rec.total), 'ok');
+  if (rec.descuentoEstado === 'pendiente') S.sinc_rapido = true;
   avisarStockBajo(rec);
   if (prev) irA('grupos', () => { S.editId = null; S.venta = nuevaVenta(); });
   else { S.venta = nuevaVenta(); renderTab(); window.scrollTo({ top: 0, behavior: REDUCE ? 'auto' : 'smooth' }); }
@@ -1320,7 +1394,7 @@ function renderTab() {
   if (esControl() && S.tab !== 'grupos' && S.tab !== 'ajustes') S.tab = 'grupos';
   const vista = S.tab === 'vender' ? vistaVender() : S.tab === 'grupos' ? vistaGrupos() : S.tab === 'inventario' ? vistaInventario()
     : S.tab === 'caja' ? vistaCaja() : S.tab === 'ajustes' ? vistaAjustes() : vistaReportes();
-  const html = bannerPendiente() + (S.tab === 'reportes' || S.tab === 'ajustes' ? '' : bannerServidor() + bannerCerrado()) + vista;
+  const html = bannerDescuentos() + bannerPendiente() + (S.tab === 'reportes' || S.tab === 'ajustes' ? '' : bannerServidor() + bannerCerrado()) + vista;
   const id = vistaId();
   if (main.dataset.vista !== id) { main.innerHTML = html; main.dataset.vista = id; }
   else morph(main, html);
@@ -1618,6 +1692,14 @@ function vistaVender() {
       <input id="f-pagoef" class="inp" data-field="pagoEf" inputmode="numeric" value="${esc(f.pagoEf || '')}" placeholder="$0" autocomplete="off">
       <p class="mixto-deb ${ef > 0 && deb <= 0 ? 'err' : ''}">${ef > 0 && deb <= 0 ? 'El efectivo no puede ser igual o mayor que el total (' + fmt(tot) + ').' : `Con débito: <b>${fmt(Math.max(0, deb))}</b> <small>pásalo por la máquina</small>`}</p>
     </div>`; })() : ''}
+    ${!descuentosOk() ? '' : f.abrir === 'desc' || f.desc ? (() => { const br = totalCarrito(), d = enteroDe(f.desc) || 0; return `<div class="ajuste" data-key="aj-desc">
+      <label class="lbl" for="f-desc">Descuento (en pesos)</label>
+      <input id="f-desc" class="inp" data-field="desc" inputmode="numeric" value="${esc(f.desc || '')}" placeholder="$0" autocomplete="off">
+      <div class="chips desc-rap">${[10, 20, 50].map(pc => `<button type="button" class="chip" data-act="desc-pc" data-v="${pc}">${pc}%</button>`).join('')}</div>
+      <label class="lbl" for="f-descmot">Motivo${esAdmin() ? ' (opcional)' : ''}</label>
+      <input id="f-descmot" class="inp" data-field="descMot" value="${esc(f.descMot || '')}" placeholder="Ej: cliente frecuente, cumpleaños" autocomplete="off">
+      <p class="ayuda">${d > 0 && d < br ? 'Total con descuento: <b>' + fmt(br - d) + '</b>. ' : ''}${esAdmin() ? 'Como administrador, el descuento se aplica al tiro.' : 'Queda pendiente hasta que un administrador lo apruebe; te llega el aviso aquí.'}</p>
+    </div>`; })() : `<button type="button" class="link" data-act="ver-mas" data-v="desc" data-key="l-desc">+ Descuento</button>`}
     ${f.abrir === 'nota' || f.nombre || f.obs || prev || lineas.some(l => !l.rot && !l.color && +l.minutos > 0) ? `<div class="ajuste" data-key="aj-nota">
       <label class="lbl" for="f-nombre">${lineas.some(l => !l.rot && !l.color && +l.minutos > 0) ? 'Nombre del grupo (obligatorio: aquí no hay pulsera)' : 'Nombre o referencia'}</label>
       <input id="f-nombre" class="inp" data-field="nombre" value="${esc(f.nombre)}" placeholder="Ej: familia del quitasol azul" autocomplete="off" autocapitalize="sentences" enterkeyhint="done">
@@ -1676,6 +1758,7 @@ function filaVenta(x) {
       ${+x.devolucion ? `<small class="g-dev">Devolución de ${fmt(x.devolucion)}</small>` : ''}
       ${Calc.rotasDe(x).length ? `<small class="g-dev">Pulseras rotas: ${esc(textoRotas(x))}</small>` : ''}
       ${x.obs ? `<small class="g-obs">${esc(x.obs)}</small>` : ''}
+      ${+x.descuento ? `<small class="g-desc ${esc(x.descuentoEstado)}">Descuento ${fmt(x.descuento)} · ${esc(textoEstadoDesc(x))}${x.descuentoMotivo ? ' · ' + esc(x.descuentoMotivo) : ''}</small>` : ''}
       <small class="g-quien">${esc(quien)}</small></div>
     <div class="g-monto"><b>${fmt(x.total)}</b><small>${esc(Calc.textoPago(x, fmt))}</small></div>
   </article>`;
@@ -2408,6 +2491,8 @@ const ACT = {
   entro(v) { marcarIngreso(v); },
   'entro-color'(v) { const o = esperandoPorColor()[v]; if (o) marcarIngresos(o.ids, v); },
   'ver-ediciones'(v) { verEdiciones(v); },
+  'ver-desc'() { revisarDescuento(); },
+  'desc-pc'(v) { S.venta.desc = String(Math.round(totalCarrito() * (+v) / 100 / 100) * 100); S.venta.abrir = 'desc'; renderTab(); },
   'anular-ok'(v, el) { cambiarEstado(el.dataset.f, 'anulado', v === 'rotas'); },
   'color-linea'(v, el) { S.venta.colores[el.dataset.f] = v; renderTab(); },
   restaurar(v) { cambiarEstado(v, 'ok'); },
@@ -2486,7 +2571,7 @@ document.addEventListener('input', e => {
   if (t.dataset.field && S.venta) {
     S.venta[t.dataset.field] = t.value;
     if (t.dataset.field === 'entrada') { S.venta.entradaAuto = false; if (!S.venta.colorManual) S.venta.colorRot = ''; }
-    if (t.dataset.field === 'entrada' || t.dataset.field === 'devolucion' || t.dataset.field === 'pagoEf') renderTab();
+    if (t.dataset.field === 'entrada' || t.dataset.field === 'devolucion' || t.dataset.field === 'pagoEf' || t.dataset.field === 'desc') renderTab();
   }
   if (t.dataset.gfield) S.gform[t.dataset.gfield] = t.value;
   if (t.dataset.ifield) S.iform[t.dataset.ifield] = t.value;
@@ -2526,6 +2611,13 @@ setInterval(() => {
   pantallaEncendida();
 }, 5000);
 setInterval(() => { if (S.user) sync(); }, 30000);
+// Mientras hay descuentos esperando (el que pidió, o el administrador con pedidos), se revisa más seguido
+let vueltaDesc = 0;
+setInterval(() => {
+  if (!S.user || DEMO || S.syncState === 'sync' || document.visibilityState === 'hidden') return;
+  vueltaDesc++;
+  if (S.sinc_rapido || (esAdmin() && pendientesDesc().length) || (esAdmin() && vueltaDesc % 2 === 0)) sync();
+}, 10000);
 
 /* ---------- inicio ---------- */
 if (PRUEBA) {

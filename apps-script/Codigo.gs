@@ -12,13 +12,13 @@
  *  → Implementar → Administrar implementaciones → lápiz → Versión: Nueva versión → Implementar.
  */
 
-const ESQUEMA_VERSION = '12';
+const ESQUEMA_VERSION = '13';
 
 // IMPORTANTE: las columnas nuevas siempre se agregan AL FINAL para no desordenar los datos existentes.
 const HOJAS = {
   Registros: ['id', 'fecha', 'entrada', 'salida', 'personas', 'nombre', 'pulsera', 'minutos', 'calcetas',
     'medio', 'cuenta', 'precioPersona', 'precioCalceta', 'total', 'devolucion', 'devolucionDesde', 'obs',
-    'estado', 'creadoPor', 'creadoEn', 'editadoPor', 'editadoEn', 'productos', 'sede', 'lineas', 'pagoEfectivo', 'ingreso'],
+    'estado', 'creadoPor', 'creadoEn', 'editadoPor', 'editadoEn', 'productos', 'sede', 'lineas', 'pagoEfectivo', 'ingreso', 'descuento', 'descuentoMotivo', 'descuentoEstado', 'descuentoPor'],
   Gastos: ['id', 'fecha', 'concepto', 'monto', 'pagadoDesde', 'estado', 'creadoPor', 'creadoEn', 'editadoPor', 'editadoEn', 'sede'],
   Inventario: ['id', 'fecha', 'producto', 'tipo', 'cantidad', 'nota', 'estado', 'creadoPor', 'creadoEn', 'editadoPor', 'editadoEn', 'sede'],
   Cierres: ['fecha', 'cerradoPor', 'cerradoEn', 'totalBruto', 'devoluciones', 'gastos', 'neto', 'efectivoCaja',
@@ -232,7 +232,7 @@ function manejar(req) {
   const sedes = leerSedes();
   if (a === 'login') {
     const s = resolverSede(user, req.sede, sedes);
-    return { ok: true, apiVersion: 10, usuario: { nombre: user.nombre, rol: user.rol || 'cajero', sede: user.admin ? '' : sedeUsuario(user, sedes) }, sedes, config: leerConfig(s, sedes) };
+    return { ok: true, apiVersion: 11, usuario: { nombre: user.nombre, rol: user.rol || 'cajero', sede: user.admin ? '' : sedeUsuario(user, sedes) }, sedes, config: leerConfig(s, sedes) };
   }
   if (a === 'getDay') {
     const s = resolverSede(user, req.sede, sedes);
@@ -242,9 +242,10 @@ function manejar(req) {
     const movs = leer('Inventario').filter(m => mismaSede(m.sede, s));
     const cierre = cierreDe(f, s, '');
     return {
-      ok: true, apiVersion: 10, sede: s,
+      ok: true, apiVersion: 11, sede: s,
       hayControl: leer('Usuarios').some(u => esActivo(u) && rolValido(u.rol) === 'control' && mismaSede(u.sede, s)),
       cierres: cierresDe(f, s).map(limpiar),
+      descuentosPendientes: user.admin ? descuentosPendientes() : [],
       registros: regs.filter(r => r.fecha === f).map(limpiar),
       gastos: leer('Gastos').filter(g => g.fecha === f && mismaSede(g.sede, s)).map(limpiar),
       inventario: movs.filter(m => m.fecha === f).map(limpiar),
@@ -473,6 +474,7 @@ function aplicarOps(ops, user, sedes) {
         }
         if (motivo) return rechazar(op, motivo);
       }
+      if (op.kind === 'registro' && !marca) normalizarDescuento(d, user);
       if (op.kind === 'registro') guardar('Registros', 'id', d, user, op, 'venta');
       else if (op.kind === 'gasto') guardar('Gastos', 'id', d, user, op, 'gasto');
       else if (op.kind === 'inventario') guardar('Inventario', 'id', d, user, op, 'inventario');
@@ -488,6 +490,30 @@ function aplicarOps(ops, user, sedes) {
     lock.releaseLock();
   }
   return { hechos, rechazados };
+}
+
+/** Descuentos: solo un administrador los aprueba. Un trabajador solo puede pedirlo (queda pendiente y no rebaja el total). */
+function normalizarDescuento(d, user) {
+  const monto = Math.max(0, Math.round(Number(d.descuento) || 0));
+  if (!monto) { d.descuento = ''; d.descuentoMotivo = ''; d.descuentoEstado = ''; d.descuentoPor = ''; }
+  else if (!user.admin) {
+    const prev = leer('Registros').filter(r => String(r.id) === String(d.id))[0];
+    const yaAprobado = prev && prev.descuentoEstado === 'aprobado' && Number(prev.descuento) === monto;
+    const yaRechazado = prev && prev.descuentoEstado === 'rechazado' && Number(prev.descuento) === monto;
+    d.descuento = monto;
+    d.descuentoEstado = yaAprobado ? 'aprobado' : yaRechazado ? 'rechazado' : 'pendiente';
+    d.descuentoPor = yaAprobado || yaRechazado ? prev.descuentoPor : '';
+  } else {
+    d.descuento = monto;
+    if (['aprobado', 'rechazado', 'pendiente'].indexOf(String(d.descuentoEstado)) < 0) d.descuentoEstado = 'aprobado';
+    if (d.descuentoEstado !== 'pendiente' && !d.descuentoPor) d.descuentoPor = user.nombre;
+  }
+  if (d.lineas || d.productos) d.total = Calc.totalVenta(d);
+}
+/** Descuentos pedidos hoy que esperan aprobación (en todos los lugares), para el administrador. */
+function descuentosPendientes() {
+  const hoyF = ahora().slice(0, 10);
+  return leer('Registros').filter(r => r.fecha === hoyF && r.descuentoEstado === 'pendiente' && r.estado !== 'anulado').map(limpiar);
 }
 
 function guardar(hoja, clave, data, user, op, tipo) {
@@ -1273,10 +1299,16 @@ function ahora() {
     return [];
   }
 
-  function totalVenta(v) {
+  function brutoVenta(v) {
     return lineasDe(v).reduce((s, l) => s + (+l.cant) * (+l.precio || 0), 0) +
       productosDe(v).reduce((s, p) => s + (+p.cant) * (+p.precio || 0), 0);
   }
+  /** Descuento que cuenta: solo si un administrador lo aprobó (o lo hizo él). */
+  function descuentoDe(v) {
+    if (String(v.descuentoEstado || '') !== 'aprobado') return 0;
+    return Math.min(Math.max(0, Math.round(+v.descuento || 0)), brutoVenta(v));
+  }
+  function totalVenta(v) { return brutoVenta(v) - descuentoDe(v); }
 
   /** Lo que una venta descuenta del inventario: productos y una pulsera por cada entrada. */
   function consumosDe(r) {
@@ -1414,7 +1446,7 @@ function ahora() {
     return r;
   }
 
-  const api = { lineasDe, productosDe, pagosDe, textoPago, totalVenta, consumosDe, rotasDe, stockDia, stockAntes, resumen };
+  const api = { lineasDe, productosDe, pagosDe, textoPago, totalVenta, brutoVenta, descuentoDe, consumosDe, rotasDe, stockDia, stockAntes, resumen };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.Calc = api;
 })(typeof globalThis !== 'undefined' ? globalThis : this);
