@@ -1,13 +1,25 @@
 name = "caja-parque"
 main = "worker.js"
 compatibility_date = "2026-12-01"
+# Conserva las variables puestas en el panel (APPS_SCRIPT_URL)
+keep_vars = true
+
+# Genera logica.js desde apps-script/Codigo.gs antes de publicar
+[build]
+command = "node construir.mjs"
 
 [triggers]
 crons = ["* * * * *"]
 
-# La base de datos se enlaza desde el panel de Cloudflare (Settings → Bindings → D1, nombre DB).
-# Para pruebas locales:
 [[d1_databases]]
 binding = "DB"
 database_name = "caja-parque"
-database_id = "local"
+database_id = "PEGAR_AQUI_EL_ID_DE_LA_BASE_D1"
+
+[[durable_objects.bindings]]
+name = "CAJA"
+class_name = "Caja"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["Caja"]

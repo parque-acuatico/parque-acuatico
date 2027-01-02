@@ -207,6 +207,7 @@ function doGet() {
 function doPost(e) {
   try {
     const req = JSON.parse(e.postData.contents);
+    if (ACCIONES_SERVIDOR[req.action]) return salida(delServidor(req));
     return salida(manejar(req));
   } catch (err) {
     return salida({ ok: false, error: String(err && err.message || err) });
@@ -220,6 +221,9 @@ function salida(obj) {
 function manejar(req) {
   asegurarEsquema(false);
   const a = req.action;
+  // Con la base de datos activa, la planilla es una copia: no se escribe directo (se perdería en la base)
+  if (PropertiesService.getScriptProperties().getProperty('MODO_ESPEJO') && (a === 'sync' || a === 'guardarAdmin' || a === 'cambiarPin'))
+    throw new Error('El sistema ahora guarda en el servidor nuevo y no respondió; lo tuyo sigue guardado en el teléfono, reintenta en un momento');
   if (a === 'usuarios') {
     // Por seguridad ya no se publica la lista de nombres: cada persona escribe su usuario.
     return { ok: true, usuarios: [] };
@@ -600,6 +604,69 @@ function describir(tipo, obj, prev) {
     return String(prev[k]) !== nv ? k + ': ' + prev[k] + ' → ' + nv : '';
   }).filter(String);
   return base + (cambios.length ? ' | ' + cambios.join('; ') : '');
+}
+
+/* ---------------- servidor con base de datos (Cloudflare) ----------------
+ * Cuando la base de datos está activa, el servidor manda aquí cada cambio para mantener esta planilla como copia
+ * exacta (espejo), y pide generar la planilla diaria en el Drive. Todo con la clave CLAVE_SERVIDOR
+ * (Configuración del proyecto → Propiedades de secuencia de comandos). */
+const ACCIONES_SERVIDOR = { espejo: 1, exportar: 1, archivoDia: 1, modoNormal: 1, estadoEspejo: 1 };
+function delServidor(req) {
+  const props = PropertiesService.getScriptProperties();
+  const clave = props.getProperty('CLAVE_SERVIDOR');
+  if (!clave || String(req.clave || '') !== clave) return { ok: false, error: 'Clave del servidor incorrecta' };
+  const ss = SpreadsheetApp.getActive();
+  if (req.action === 'estadoEspejo') return { ok: true, espejo: !!props.getProperty('MODO_ESPEJO') };
+  if (req.action === 'modoNormal') { props.deleteProperty('MODO_ESPEJO'); return { ok: true }; }
+  if (req.action === 'exportar') {
+    const lock = LockService.getScriptLock(); lock.waitLock(30000);
+    try {
+      asegurarEsquema(true);
+      props.setProperty('MODO_ESPEJO', '1');   // desde aquí nadie escribe directo en la planilla
+      const tz = Session.getScriptTimeZone(), hojas = {};
+      Object.keys(HOJAS).forEach(n => {
+        const sh = ss.getSheetByName(n);
+        if (!sh || !sh.getLastRow()) { hojas[n] = [HOJAS[n].slice()]; return; }
+        const vals = sh.getRange(1, 1, sh.getLastRow(), sh.getLastColumn()).getValues();
+        const h = vals[0].map(String);
+        hojas[n] = vals.map((fila, i) => i === 0 ? h : fila.map((v, j) => {
+          if (!(v instanceof Date)) return v;
+          const k = h[j];
+          return Utilities.formatDate(v, tz, k === 'entrada' || k === 'salida' ? 'HH:mm' : k === 'fecha' ? 'yyyy-MM-dd' : 'yyyy-MM-dd HH:mm:ss');
+        }));
+      });
+      const p = props.getProperties(); delete p.CLAVE_SERVIDOR; delete p.MODO_ESPEJO;
+      return { ok: true, hojas, propiedades: p };
+    } finally { lock.releaseLock(); }
+  }
+  if (req.action === 'espejo') {
+    const lock = LockService.getScriptLock(); lock.waitLock(30000);
+    try {
+      (req.ops || []).forEach(o => {
+        let sh = ss.getSheetByName(o.h);
+        if (o.op === 'hoja') { if (!sh) ss.insertSheet(o.h); return; }
+        if (!sh) sh = ss.insertSheet(o.h);
+        if (o.op === 'del') { if (o.r <= sh.getLastRow()) sh.deleteRow(o.r); return; }
+        if (o.op === 'set') {
+          const nr = o.v.length, nc = o.v[0].length;
+          if (o.r + nr - 1 > sh.getMaxRows()) sh.insertRowsAfter(sh.getMaxRows(), o.r + nr - 1 - sh.getMaxRows() + 100);
+          if (o.c + nc - 1 > sh.getMaxColumns()) sh.insertColumnsAfter(sh.getMaxColumns(), o.c + nc - 1 - sh.getMaxColumns());
+          const rg = sh.getRange(o.r, o.c, nr, nc);
+          const h = HOJAS[o.h];
+          if (h && o.r > 1) rg.setNumberFormats(o.v.map(() => o.v[0].map((x, j) => COLUMNAS_NUMERO.indexOf(h[o.c - 1 + j]) >= 0 ? '#,##0' : '@')));
+          rg.setValues(o.v);
+        }
+      });
+      return { ok: true, aplicados: (req.ops || []).length };
+    } finally { lock.releaseLock(); }
+  }
+  if (req.action === 'archivoDia') {
+    const f = String(req.fecha), s = String(req.sede);
+    const actual = cierresDe(f, s).filter(c => c.estado === 'cerrada').pop() || null;
+    const arch = archivoDelDia(f, s, actual);
+    return { ok: true, url: arch.url, id: arch.id };
+  }
+  return { ok: false, error: 'Acción desconocida' };
 }
 
 /** Lo que cambió una persona en las ventas de un día, en palabras simples (para "Ver ediciones" en Caja). */

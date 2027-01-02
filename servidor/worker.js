@@ -15,6 +15,131 @@
  *  - Activador programado (cron) "* * * * *" para los reintentos.
  */
 
+import { DurableObject } from 'cloudflare:workers';
+import { crearPlanilla } from './planilla.js';
+import { crearLogica } from './logica.js';
+
+/* ======================================================================
+ * Base de datos principal (Durable Object con SQLite).
+ * Corre las mismas reglas del Apps Script (logica.js se genera desde Codigo.gs) sobre sus propias tablas,
+ * y mantiene la planilla de Google como copia exacta (espejo). La planilla diaria del Drive la genera el Apps Script.
+ * Mientras no se migre, todo sigue pasando por la planilla como antes.
+ * ====================================================================== */
+export class Caja extends DurableObject {
+  constructor(ctx, env) {
+    super(ctx, env);
+    this.env = env;
+    this.sql = ctx.storage.sql;
+    this.sql.exec('CREATE TABLE IF NOT EXISTS trabajos (fecha TEXT NOT NULL, sede TEXT NOT NULL, PRIMARY KEY (fecha, sede))');
+    this.G = crearPlanilla(this.sql);
+    this.L = crearLogica(this.G, {
+      archivoDelDia: (fecha, sede, actual) => {
+        this.sql.exec('INSERT OR IGNORE INTO trabajos (fecha, sede) VALUES (?, ?)', String(fecha), String(sede));
+        const a = actual || {};
+        return { id: a.archivoId || '', url: /^https?:/.test(String(a.archivo || '')) ? a.archivo : 'Se está generando en el Drive…' };
+      }
+    });
+  }
+  migrado() { return this.G.PropertiesService.getScriptProperties().getProperty('__migrado') === '1'; }
+
+  // Atiende una solicitud de la app. Devuelve null si la base todavía no está activa.
+  async manejar(texto) {
+    if (!this.migrado()) return null;
+    let req; try { req = JSON.parse(texto); } catch (e) { return { ok: false, error: 'Solicitud inválida' }; }
+    let r;
+    this.G.reiniciarMemo();
+    try { r = this.ctx.storage.transactionSync(() => this.L.manejar(req)); }
+    catch (e) { r = { ok: false, error: String(e && e.message || e) }; }
+    this.G.reiniciarMemo();
+    await this.programarEspejo(1000);
+    return r;
+  }
+  async programarEspejo(ms) {
+    const hay = this.sql.exec('SELECT (SELECT COUNT(*) FROM espejo) + (SELECT COUNT(*) FROM trabajos) AS n').toArray()[0].n;
+    if (!hay) return;
+    const act = await this.ctx.storage.getAlarm();
+    if (!act || act > Date.now() + ms) await this.ctx.storage.setAlarm(Date.now() + ms);
+  }
+  async alPlanilla(cuerpo, espera) {
+    const clave = this.env.CLAVE_PLANILLA;
+    if (!clave) throw new Error('Falta CLAVE_PLANILLA en el servidor');
+    const r = await alAppsScript(this.env, JSON.stringify(Object.assign({ clave }, cuerpo)), espera || 120000);
+    if (!r || !r.ok) throw new Error((r && r.error) || 'La planilla no respondió');
+    return r;
+  }
+  // Copia a la planilla lo que cambió y pide las planillas diarias pendientes
+  async alarm() {
+    try {
+      for (let vuelta = 0; vuelta < 20; vuelta++) {
+        const filas = this.sql.exec('SELECT n, op FROM espejo ORDER BY n LIMIT 300').toArray();
+        if (!filas.length) break;
+        await this.alPlanilla({ action: 'espejo', ops: filas.map(f => JSON.parse(f.op)) });
+        this.sql.exec('DELETE FROM espejo WHERE n <= ?', filas[filas.length - 1].n);
+      }
+      const trabajos = this.sql.exec('SELECT fecha, sede FROM trabajos').toArray();
+      for (const t of trabajos) {
+        const r = await this.alPlanilla({ action: 'archivoDia', fecha: t.fecha, sede: t.sede }, 240000);
+        this.G.reiniciarMemo();
+        this.ctx.storage.transactionSync(() => {
+          this.guardarArchivo(t.fecha, t.sede, r.url, r.id);
+          this.sql.exec('DELETE FROM trabajos WHERE fecha = ? AND sede = ?', t.fecha, t.sede);
+        });
+        this.G.reiniciarMemo();
+      }
+      await this.programarEspejo(1000);
+    } catch (e) {
+      this.sql.exec("INSERT OR REPLACE INTO kv (tipo, k, v, vence) VALUES ('estado', 'errorEspejo', ?, NULL)", new Date().toISOString() + ' ' + String(e.message || e));
+      await this.ctx.storage.setAlarm(Date.now() + 60000);   // se reintenta en un minuto
+    }
+  }
+  guardarArchivo(fecha, sede, url, id) {
+    const sh = this.G.SpreadsheetApp.getActive().getSheetByName('Cierres'); if (!sh) return;
+    const h = this.L.HOJAS.Cierres, cf = h.indexOf('fecha'), cs = h.indexOf('sede'), ce = h.indexOf('estado'), ca = h.indexOf('archivo'), ci = h.indexOf('archivoId');
+    const n = sh.getLastRow(); if (n < 2) return;
+    const vals = sh.getRange(2, 1, n - 1, h.length).getValues();
+    const sin = x => String(x || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').trim();
+    vals.forEach((f, i) => {
+      if (String(f[cf]) === fecha && sin(f[cs]) === sin(sede) && String(f[ce]) === 'cerrada') {
+        sh.getRange(i + 2, ca + 1, 1, 1).setValues([[url || '']]);
+        sh.getRange(i + 2, ci + 1, 1, 1).setValues([[id || '']]);
+      }
+    });
+  }
+  estado() {
+    const kv = this.G.PropertiesService.getScriptProperties();
+    const n = t => this.sql.exec('SELECT COUNT(*) AS n FROM ' + t).toArray()[0].n;
+    const err = this.sql.exec("SELECT v FROM kv WHERE tipo = 'estado' AND k = 'errorEspejo'").toArray()[0];
+    const filas = {};
+    this.sql.exec('SELECT hoja, COUNT(*) AS n FROM filas GROUP BY hoja').toArray().forEach(f => { filas[f.hoja] = f.n - 1; });
+    return { base: this.migrado() ? 'activa' : 'sin migrar', migradoEn: kv.getProperty('__migradoEn'), espejoPendiente: n('espejo'), planillasPendientes: n('trabajos'), ultimoErrorEspejo: err ? err.v : null, filas };
+  }
+  // Trae todo desde la planilla y deja la base activa. La planilla pasa a ser copia (ya no recibe escrituras directas).
+  async migrar() {
+    const r = await this.alPlanilla({ action: 'exportar' }, 240000);
+    this.ctx.storage.transactionSync(() => {
+      this.G.importar(r.hojas);
+      this.sql.exec('DELETE FROM espejo'); this.sql.exec('DELETE FROM trabajos');
+      this.sql.exec("DELETE FROM kv WHERE tipo = 'prop'");
+      const p = this.G.PropertiesService.getScriptProperties();
+      Object.keys(r.propiedades || {}).forEach(k => p.setProperty(k, r.propiedades[k]));
+      p.setProperty('__migrado', '1'); p.setProperty('__migradoEn', new Date().toISOString());
+      // El esquema ya está al día en la planilla: no se vuelve a revisar al primer uso
+      this.G.CacheService.getScriptCache().remove('esquema');
+    });
+    this.G.reiniciarMemo();
+    const filas = {}; Object.keys(r.hojas).forEach(k => { filas[k] = r.hojas[k].length - 1; });
+    return { ok: true, filas };
+  }
+  async volverALaPlanilla() {
+    await this.alarm();   // primero se copia todo lo pendiente
+    const pend = this.sql.exec('SELECT COUNT(*) AS n FROM espejo').toArray()[0].n;
+    if (pend) return { ok: false, error: 'Quedan ' + pend + ' cambios sin copiar a la planilla; reintenta en un minuto' };
+    await this.alPlanilla({ action: 'modoNormal' });
+    this.G.PropertiesService.getScriptProperties().setProperty('__migrado', '0');
+    return { ok: true };
+  }
+}
+
 const CORS = {
   'Access-Control-Allow-Origin': '*',
   'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
@@ -147,17 +272,46 @@ async function sumarEnCamino(env, d, fecha, sede, desde) {
 export default {
   async fetch(req, env, ctx) {
     if (req.method === 'OPTIONS') return new Response(null, { status: 204, headers: CORS });
+    // Administración desde el navegador: /servidor?clave=...&que=estado|migrar|volver
+    const url = new URL(req.url);
+    if (req.method === 'GET' && url.pathname.replace(/\/+$/, '') === '/servidor') {
+      req = new Request(req.url, { method: 'POST', body: JSON.stringify({ action: 'servidor', clave: url.searchParams.get('clave') || '', que: url.searchParams.get('que') || 'estado' }) });
+    }
     if (req.method !== 'POST') {
       // Para revisar que el servidor está vivo, y cuántas cosas van en camino a la planilla
       await asegurar(env);
       const p = await env.DB.prepare("SELECT COUNT(*) AS n, MIN(creado) AS desde FROM lotes WHERE estado IN ('pendiente', 'enviando')").first();
       const ult = await env.DB.prepare("SELECT error FROM lotes WHERE error IS NOT NULL AND estado = 'pendiente' ORDER BY creado DESC LIMIT 1").first();
-      return json({ ok: true, servidor: 'caja', planilla: env.APPS_SCRIPT_URL ? 'configurada' : 'FALTA APPS_SCRIPT_URL', enCamino: p ? p.n : 0, desde: p && p.desde ? new Date(p.desde).toISOString() : null, ultimoError: ult ? ult.error : null });
+      let base = 'no enlazada';
+      if (env.CAJA) { try { const e = await env.CAJA.get(env.CAJA.idFromName('principal')).estado(); base = e.base + (e.espejoPendiente ? ', ' + e.espejoPendiente + ' cambios por copiar a la planilla' : '') + (e.ultimoErrorEspejo ? ' (último error: ' + e.ultimoErrorEspejo + ')' : ''); } catch (e) { base = 'error: ' + e.message; } }
+      return json({ ok: true, servidor: 'caja', planilla: env.APPS_SCRIPT_URL ? 'configurada' : 'FALTA APPS_SCRIPT_URL', baseDeDatos: base, enCamino: p ? p.n : 0, desde: p && p.desde ? new Date(p.desde).toISOString() : null, ultimoError: ult ? ult.error : null });
     }
     const texto = await req.text();
     let body;
     try { body = JSON.parse(texto); } catch (e) { return json({ ok: false, error: 'Solicitud inválida' }); }
+    const caja = env.CAJA ? env.CAJA.get(env.CAJA.idFromName('principal')) : null;
     try {
+      // Administración del servidor (con la clave): migrar, volver a la planilla, ver estado
+      if (body.action === 'servidor') {
+        if (!env.CLAVE_PLANILLA || body.clave !== env.CLAVE_PLANILLA) return json({ ok: false, error: 'Clave incorrecta' });
+        if (!caja) return json({ ok: false, error: 'Falta enlazar la base de datos (CAJA)' });
+        if (body.que === 'migrar') {
+          const r = await caja.migrar();
+          await asegurar(env);
+          // Lo que estaba en camino a la planilla entra ahora a la base de datos, en orden
+          const { results } = await env.DB.prepare("SELECT id, body FROM lotes WHERE estado IN ('pendiente', 'enviando') ORDER BY creado").all();
+          let lotes = 0;
+          for (const l of results) { await caja.manejar(l.body); await env.DB.prepare("UPDATE lotes SET estado = 'hecho', body = NULL WHERE id = ?").bind(l.id).run(); lotes++; }
+          return json(Object.assign(r, { lotesPendientesAplicados: lotes }));
+        }
+        if (body.que === 'volver') return json(await caja.volverALaPlanilla());
+        return json(Object.assign({ ok: true }, await caja.estado()));
+      }
+      // Con la base de datos activa, la responde ella (rápido, sin pasar por Google)
+      if (caja && body.action !== 'servidor') {
+        const r = await caja.manejar(texto);
+        if (r) return json(r);
+      }
       await asegurar(env);
       if (body.action === 'sync' && Array.isArray(body.ops)) {
         const ops = body.ops.filter(o => o && o.opId);
