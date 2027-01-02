@@ -35,7 +35,8 @@ async function asegurar(env) {
     env.DB.prepare('CREATE INDEX IF NOT EXISTS lotes_estado ON lotes (estado, creado)'),
     env.DB.prepare(`CREATE TABLE IF NOT EXISTS rechazos (
       opId TEXT PRIMARY KEY, disp TEXT, kind TEXT, fecha TEXT, motivo TEXT, entregado INTEGER NOT NULL DEFAULT 0, creado INTEGER)`),
-    env.DB.prepare('CREATE INDEX IF NOT EXISTS rechazos_disp ON rechazos (disp, entregado)')
+    env.DB.prepare('CREATE INDEX IF NOT EXISTS rechazos_disp ON rechazos (disp, entregado)'),
+    env.DB.prepare('CREATE TABLE IF NOT EXISTS dia_cache (k TEXT PRIMARY KEY, t INTEGER NOT NULL, body TEXT NOT NULL)')
   ]);
   tablasListas = true;
 }
@@ -97,8 +98,8 @@ async function entregarPendientes(env, limite) {
     const stmts = rech.map(r => env.DB.prepare(
       'INSERT OR REPLACE INTO rechazos (opId, disp, kind, fecha, motivo, entregado, creado) VALUES (?, ?, ?, ?, ?, 0, ?)'
     ).bind(String(r.opId), fila.disp || '', r.kind || '', r.fecha || '', r.motivo || 'rechazado', Date.now()));
-    // Ya quedó en la planilla: se borra el contenido (trae el PIN) y se deja solo el registro de que se entregó
-    stmts.push(env.DB.prepare("UPDATE lotes SET estado = 'hecho', body = NULL, error = NULL WHERE id = ?").bind(id));
+    // Ya quedó en la planilla: se guarda solo lo vendido, sin usuario ni PIN (sirve para mostrarlo mientras la copia del día se pone al día)
+    stmts.push(env.DB.prepare("UPDATE lotes SET estado = 'hecho', body = ?, error = NULL WHERE id = ?").bind(JSON.stringify({ ops }), id));
     await env.DB.batch(stmts);
   }
 }
@@ -110,6 +111,10 @@ async function rechazosPara(env, disp) {
   return results;
 }
 
+async function clave(txt) {
+  const h = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(txt));
+  return [...new Uint8Array(h)].map(b => b.toString(16).padStart(2, '0')).join('');
+}
 /* ---------- al ver el día: sumar lo que todavía va en camino ---------- */
 function sinTildes(s) { return String(s || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/\s+/g, ' ').trim(); }
 function upsert(arr, obj) {
@@ -117,8 +122,8 @@ function upsert(arr, obj) {
   if (i >= 0) out[i] = obj; else out.push(obj);
   return out;
 }
-async function sumarEnCamino(env, d, fecha, sede) {
-  const { results } = await env.DB.prepare("SELECT body FROM lotes WHERE estado IN ('pendiente', 'enviando') ORDER BY creado").all();
+async function sumarEnCamino(env, d, fecha, sede, desde) {
+  const { results } = await env.DB.prepare("SELECT body FROM lotes WHERE (estado IN ('pendiente', 'enviando') OR (estado = 'hecho' AND creado > ?)) AND body IS NOT NULL ORDER BY creado").bind(desde || Date.now()).all();
   results.forEach(({ body }) => {
     let b; try { b = JSON.parse(body); } catch (e) { return; }
     (b.ops || []).filter(o => o && o.data && o.fecha === fecha && sinTildes(o.data.sede) === sinTildes(sede)).forEach(o => {
@@ -161,6 +166,30 @@ export default {
         ctx.waitUntil(entregarPendientes(env).catch(() => { }));
         return json({ ok: true, applied: ops.map(o => o.opId), rechazados: await rechazosPara(env, body.disp), servidor: true });
       }
+      // Ver el día: responde al instante con la última copia (si es reciente) y la actualiza por detrás
+      if (body.action === 'getDay') {
+        const k = await clave([body.usuario, body.pin, body.fecha, body.sede].join('|'));
+        const c = await env.DB.prepare('SELECT t, body FROM dia_cache WHERE k = ?').bind(k).first();
+        const refrescar = async () => {
+          const r = await alAppsScript(env, texto, 60000);
+          if (r && r.ok) await env.DB.prepare('INSERT OR REPLACE INTO dia_cache (k, t, body) VALUES (?, ?, ?)').bind(k, Date.now(), JSON.stringify(r)).run();
+          return r;
+        };
+        let r, desde = Date.now();
+        if (c && Date.now() - c.t < 20 * 60000) {
+          r = JSON.parse(c.body); desde = c.t - 120000;
+          ctx.waitUntil(refrescar().catch(() => { }));
+        } else {
+          r = await refrescar();
+        }
+        if (r && r.ok) {
+          await sumarEnCamino(env, r, String(body.fecha || ''), String(body.sede || ''), desde);
+          const rech = await rechazosPara(env, body.disp);
+          if (rech.length) r.rechazadosServidor = rech;
+        }
+        ctx.waitUntil(entregarPendientes(env).catch(() => { }));
+        return json(r);
+      }
       // Todo lo demás pasa directo a la planilla
       const r = await alAppsScript(env, texto, 60000);
       if (r && r.ok && body.action === 'getDay') {
@@ -177,5 +206,11 @@ export default {
   async scheduled(evento, env, ctx) {
     await asegurar(env);
     ctx.waitUntil(entregarPendientes(env, 30));
+    // Limpieza: lo ya entregado hace más de 3 días y las copias del día viejas
+    ctx.waitUntil(env.DB.batch([
+      env.DB.prepare("DELETE FROM lotes WHERE estado = 'hecho' AND creado < ?").bind(Date.now() - 3 * 86400000),
+      env.DB.prepare('DELETE FROM dia_cache WHERE t < ?').bind(Date.now() - 86400000),
+      env.DB.prepare('DELETE FROM rechazos WHERE creado < ?').bind(Date.now() - 7 * 86400000)
+    ]).catch(() => { }));
   }
 };

@@ -384,6 +384,8 @@ async function sync() {
         toast(res.rechazados.length === 1 ? 'Un cambio no se guardó: ' + m : res.rechazados.length + ' cambios no se guardaron: ' + m, 'err');
       }
     }
+    // Lo pendiente ya quedó guardado; ahora solo se actualiza lo que se ve
+    if (!getQueue().length) { S.syncState = 'leyendo'; renderHeader(); }
     const d = await api('getDay', { fecha, sede });
     if (d.rechazadosServidor && d.rechazadosServidor.length) {
       const m = d.rechazadosServidor[0].motivo || 'rechazado';
@@ -1451,7 +1453,7 @@ function renderHeader() {
   const n = getQueue().length;
   const st = {
     demo: ['demo', PRUEBA ? 'Prueba' : 'Sin planilla'], idle: ['pend', 'Conectando'], sync: ['sync', 'Guardando…'],
-    ok: ['ok', 'Guardado'], pending: ['pend', n + ' por guardar'],
+    ok: ['ok', 'Guardado'], leyendo: ['ok', 'Guardado · actualizando'], pending: ['pend', n + ' por guardar'],
     offline: ['off', 'Sin señal' + (n ? ', ' + n + ' por guardar' : '')],
     error: ['err', 'No se pudo guardar']
   }[S.syncState] || ['pend', ''];
