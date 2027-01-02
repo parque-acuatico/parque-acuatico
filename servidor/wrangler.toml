@@ -1,0 +1,13 @@
+name = "caja-parque"
+main = "worker.js"
+compatibility_date = "2026-12-01"
+
+[triggers]
+crons = ["* * * * *"]
+
+# La base de datos se enlaza desde el panel de Cloudflare (Settings → Bindings → D1, nombre DB).
+# Para pruebas locales:
+[[d1_databases]]
+binding = "DB"
+database_name = "caja-parque"
+database_id = "local"

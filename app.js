@@ -6,6 +6,9 @@
    ========================================================= */
 
 const API_URL = ((window.APP_CONFIG || {}).API_URL || '').trim();
+// Servidor rápido (Cloudflare). Si no responde, la app habla directo con la planilla como antes.
+const SERVIDOR_URL_DEF = '';
+const SERVIDOR_URL = ((window.APP_CONFIG || {}).SERVIDOR_URL || SERVIDOR_URL_DEF || '').trim();
 // Modo de prueba: se abre con ?demo=1 en la dirección. Trae días inventados y no toca la planilla real.
 const PRUEBA = /[?&]demo=1(&|$)/.test(location.search);
 const DEMO = !API_URL || PRUEBA;
@@ -329,21 +332,28 @@ function idDispositivo() {
   if (!d) { d = uid() + uid(); LS.set('pa_disp', d); }
   return d;
 }
+async function llamar(url, body, espera) {
+  const ctrl = new AbortController(); const t = setTimeout(() => ctrl.abort(), espera);
+  try {
+    const res = await fetch(url, { method: 'POST', body: JSON.stringify(body), headers: { 'Content-Type': 'text/plain;charset=utf-8' }, signal: ctrl.signal });
+    if (!res.ok && res.status >= 500) throw Object.assign(new Error('El servidor no respondió'), { red: true });
+    return await res.json();
+  } catch (e) {
+    if (e.name === 'AbortError') throw Object.assign(new Error('El servidor no respondió'), { red: true });
+    if (e.red) throw e;
+    throw Object.assign(new Error(e.message || 'Sin conexión'), { red: true });
+  } finally { clearTimeout(t); }
+}
 async function api(action, payload, espera) {
   const body = Object.assign({ action, usuario: S.user && S.user.nombre, pin: S.user && S.user.pin, disp: idDispositivo() }, payload || {});
-  const ctrl = new AbortController(); const t = setTimeout(() => ctrl.abort(), espera || 25000);
-  try {
-    const res = await fetch(API_URL, {
-      method: 'POST', body: JSON.stringify(body),
-      headers: { 'Content-Type': 'text/plain;charset=utf-8' }, signal: ctrl.signal
-    });
-    const j = await res.json();
-    if (!j.ok) throw new Error(j.error || 'Error del servidor');
-    return j;
-  } catch (e) {
-    if (e.name === 'AbortError') throw new Error('El servidor no respondió');
-    throw e;
-  } finally { clearTimeout(t); }
+  let j = null;
+  if (SERVIDOR_URL) {
+    try { j = await llamar(SERVIDOR_URL, body, action === 'sync' ? 12000 : Math.min(espera || 30000, 45000)); }
+    catch (e) { j = null; }   // el servidor rápido no respondió: se intenta directo con la planilla
+  }
+  if (!j) j = await llamar(API_URL, body, espera || 25000);
+  if (!j.ok) throw new Error(j.error || 'Error del servidor');
+  return j;
 }
 function aplicarConfig(c) {
   if (!c) return;
@@ -372,6 +382,10 @@ async function sync() {
       }
     }
     const d = await api('getDay', { fecha, sede });
+    if (d.rechazadosServidor && d.rechazadosServidor.length) {
+      const m = d.rechazadosServidor[0].motivo || 'rechazado';
+      toast(d.rechazadosServidor.length === 1 ? 'Un cambio no se guardó: ' + m : d.rechazadosServidor.length + ' cambios no se guardaron: ' + m, 'err');
+    }
     aplicarConfig(d.config);
     if (fecha === S.fecha && mismaSede(sede, S.sede)) {
       let regs = d.registros || [], gas = d.gastos || [], inv = d.inventario || [], cierres = d.cierres || (d.cierre ? [d.cierre] : []);
