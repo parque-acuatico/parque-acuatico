@@ -161,10 +161,11 @@ function animarConteos(root) {
 /* ---------- configuración ---------- */
 function normalizarEntrada(e) {
   const color = String(e.color || '').trim();
-  const rot = e.rot != null ? !!e.rot : (!color || sinTildes(color) === 'rotativo');
+  const sin = !!e.sinPulsera || ['sin pulsera', 'ninguna'].indexOf(sinTildes(color)) >= 0;
+  const rot = sin ? false : e.rot != null ? !!e.rot : (!color || sinTildes(color) === 'rotativo');
   return {
     id: String(e.id), nombre: String(e.nombre || e.id), precio: +e.precio || 0, minutos: +e.minutos || 0,
-    color: rot ? '' : color, rot, gratis: !!e.gratis, nota: e.nota || ''
+    color: rot || sin ? '' : color, rot, sinPulsera: sin, gratis: !!e.gratis, nota: e.nota || ''
   };
 }
 function configBase(sede) {
@@ -721,6 +722,7 @@ async function guardarVenta() {
   if (S.confirmando || bloqueado(dueno)) return;
   const f = S.venta;
   const lineas = lineasDelCarrito();
+  if (lineas.some(l => !l.rot && !l.color && +l.minutos > 0) && !(f.nombre || '').trim() && !(previo && previo.nombre && !/^Venta \d+$/.test(previo.nombre))) { S.venta.abrir = 'nota'; renderTab(); const i = $('#f-nombre'); if (i) i.focus(); return toast('Escribe el nombre del grupo: aquí no hay pulsera para reconocerlos', 'err'); }
   const productos = productosDelCarrito();
   if (!lineas.length && !productos.length) return toast('Agrega al menos una entrada, juego o producto', 'err');
   if (!f.medio) return toast('Elige el medio de pago', 'err');
@@ -1612,8 +1614,8 @@ function vistaVender() {
       <input id="f-pagoef" class="inp" data-field="pagoEf" inputmode="numeric" value="${esc(f.pagoEf || '')}" placeholder="$0" autocomplete="off">
       <p class="mixto-deb ${ef > 0 && deb <= 0 ? 'err' : ''}">${ef > 0 && deb <= 0 ? 'El efectivo no puede ser igual o mayor que el total (' + fmt(tot) + ').' : `Con débito: <b>${fmt(Math.max(0, deb))}</b> <small>pásalo por la máquina</small>`}</p>
     </div>`; })() : ''}
-    ${f.abrir === 'nota' || f.nombre || f.obs || prev ? `<div class="ajuste" data-key="aj-nota">
-      <label class="lbl" for="f-nombre">Nombre o referencia</label>
+    ${f.abrir === 'nota' || f.nombre || f.obs || prev || lineas.some(l => !l.rot && !l.color && +l.minutos > 0) ? `<div class="ajuste" data-key="aj-nota">
+      <label class="lbl" for="f-nombre">${lineas.some(l => !l.rot && !l.color && +l.minutos > 0) ? 'Nombre del grupo (obligatorio: aquí no hay pulsera)' : 'Nombre o referencia'}</label>
       <input id="f-nombre" class="inp" data-field="nombre" value="${esc(f.nombre)}" placeholder="Ej: familia del quitasol azul" autocomplete="off" autocapitalize="sentences" enterkeyhint="done">
       <label class="lbl" for="f-obs">Nota</label>
       <input id="f-obs" class="inp" data-field="obs" value="${esc(f.obs)}" placeholder="Opcional" autocomplete="off">
@@ -1648,9 +1650,9 @@ function tarjetaTurno(t) {
   const e = estadoTurno(t);
   return `<article class="g g-vivo ${e.cls}" data-key="t-${t.id}" data-act="edit" data-v="${t.v.id}">
     ${anillo(e, t.color)}
-    <div class="g-info"><b class="g-nom">Pulsera ${esc(String(t.color))}</b>
-      <div class="tags"><span class="tag pul" style="--c:${colorHex(t.color)}"><i></i>${esc(t.l.nombre)}</span><span class="tag">${plural(t.cant, 'pulsera', 'pulseras')}</span></div>
-      <small>${esc(t.nombre)} · ${esc(e.txt)}${t.v.ingreso && !sinMarca(t.v) ? ' · entró ' + esc(String(t.v.ingreso).split(' ').pop()) : ''}</small>
+    <div class="g-info"><b class="g-nom">${t.color ? 'Pulsera ' + esc(String(t.color)) : esc(t.nombre)}</b>
+      <div class="tags"><span class="tag pul" style="--c:${colorHex(t.color)}"><i></i>${esc(t.l.nombre)}</span><span class="tag">${t.color ? plural(t.cant, 'pulsera', 'pulseras') : plural(t.cant, 'persona', 'personas')}</span></div>
+      <small>${t.color ? esc(t.nombre) + ' · ' : ''}${esc(e.txt)}${t.v.ingreso && !sinMarca(t.v) ? ' · entró ' + esc(String(t.v.ingreso).split(' ').pop()) : ''}</small>
       ${esperaIngreso(t.v) && marcaIngresoOk() && S.fecha === hoy() ? `<button type="button" class="btn mini entro" data-act="entro" data-v="${t.v.id}">Entraron ahora</button>` : ''}</div>
   </article>`;
 }
@@ -2198,7 +2200,7 @@ function formAdmin() {
   } else if (e.tipo === 'entrada') {
     titulo = nuevo ? 'Nueva entrada o juego' : 'Editar ' + esc(it.nombre || '');
     const cols = S.config.pulseras.filter(c => S.config.colores_media.indexOf(c) < 0);
-    if (it.color && cols.indexOf(it.color) < 0) cols.push(it.color);
+    if (it.color && cols.indexOf(it.color) < 0 && !/^sin pulsera$/i.test(it.color)) cols.push(it.color);
     cuerpo = `${campo('nombre', 'Nombre', 'maxlength="40"')}
       ${toggle('gratis', it.gratis, 'aset', 'Gratis (free pass, cortesía)', 'Se cobra')}
       ${it.gratis ? '' : campo('precio', 'Precio', 'inputmode="numeric" placeholder="$0"')}
@@ -2208,9 +2210,10 @@ function formAdmin() {
       <p class="ayuda">Con tiempo, la app cuenta los minutos y avisa cuando hay que llamarlos a salir.</p>
       <p class="sub-t">Color de pulsera</p>
       <div class="chips"><button type="button" class="chip ${!it.color ? 'on' : ''}" data-act="aset" data-f="color" data-v="">El del turno (rota)</button>
+        <button type="button" class="chip ${/^sin pulsera$/i.test(it.color || '') ? 'on' : ''}" data-act="aset" data-f="color" data-v="Sin pulsera">Sin pulsera (solo nombre)</button>
         ${cols.map(c => `<button type="button" class="chip ${it.color === c ? 'on' : ''}" data-act="aset" data-f="color" data-v="${esc(c)}"><i class="chip-dot" style="background:${colorHex(c)}"></i>${esc(c)}</button>`).join('')}</div>
       <label class="lbl" for="af-colorotro">Otro color</label>
-      <input id="af-colorotro" class="inp" data-afield="color" value="${esc(it.color && cols.indexOf(it.color) < 0 ? it.color : '')}" placeholder="Ej: Celeste flúor" autocomplete="off">
+      <input id="af-colorotro" class="inp" data-afield="color" value="${esc(it.color && cols.indexOf(it.color) < 0 && !/^sin pulsera$/i.test(it.color) ? it.color : '')}" placeholder="Ej: Celeste flúor" autocomplete="off">
       ${elegirSedes()}
       ${nuevo ? '' : toggle('activo', it.activo, 'aset', 'Se vende', 'No se vende')}
       ${nuevo ? '' : '<button type="button" class="btn quitar" data-act="aeliminar" data-key="eliminar-item">Eliminar ' + (e.tipo === 'entrada' ? 'entrada' : 'producto') + '</button>'}`;

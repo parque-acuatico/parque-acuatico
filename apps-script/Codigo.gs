@@ -44,9 +44,9 @@ const SEDES_INICIALES = ['Licán Ray', 'Pucón', 'Villarrica'];
  * así el lugar nuevo ve únicamente sus entradas y ningún producto. */
 const LUGARES_LICENCIA = [
   { nombre: 'Chauquén', entradas: [
-    { id: 'chq_media', nombre: '½ hora', precio: 6000, minutos: 30, color: 'rotativo', gratis: 'no', activo: 'si', orden: 1, nota: '' },
-    { id: 'chq_hora', nombre: '1 hora', precio: 10000, minutos: 60, color: 'Dorada', gratis: 'no', activo: 'si', orden: 2, nota: '' },
-    { id: 'chq_full', nombre: 'Full day', precio: 0, minutos: 0, color: 'Plateada', gratis: 'no', activo: 'no', orden: 3, nota: 'Precio por confirmar: ponlo y actívala en Ajustes' }
+    { id: 'chq_media', nombre: '½ hora', precio: 6000, minutos: 30, color: 'Sin pulsera', gratis: 'no', activo: 'si', orden: 1, nota: '' },
+    { id: 'chq_hora', nombre: '1 hora', precio: 10000, minutos: 60, color: 'Sin pulsera', gratis: 'no', activo: 'si', orden: 2, nota: '' },
+    { id: 'chq_full', nombre: 'Full day', precio: 0, minutos: 0, color: 'Sin pulsera', gratis: 'no', activo: 'no', orden: 3, nota: 'Precio por confirmar: ponlo y actívala en Ajustes' }
   ] }
 ];
 function agregarLugaresLicencia(shS) {
@@ -342,16 +342,19 @@ function pinLargo(rol) { return rol === 'admin' || rol === 'adminlugar'; }
 function puedeSede(user, sede, sedes) { return user.admin || mismaSede(sedeUsuario(user, sedes), sede); }
 
 /* ---------------- configuración ---------------- */
+// "Sin pulsera": la entrada se registra solo con el nombre (ej. Chauquén); no cuenta pulseras ni rota colores.
+function esSinPulsera(c) { const t = sinTildes(c); return t === 'sin pulsera' || t === 'ninguna' || t === 'no'; }
 function leerEntradas(sede, todos) {
   return leer('Entradas')
     .filter(e => String(e.id).trim() && (todos || (String(e.activo || 'si').trim().toLowerCase() !== 'no' && enSedes(e.sedes, sede))))
     .sort((a, b) => (Number(a.orden) || 99) - (Number(b.orden) || 99))
     .map(e => {
       const color = String(e.color || '').trim();
-      const rot = !color || sinTildes(color) === 'rotativo';
+      const sin = esSinPulsera(color);
+      const rot = !sin && (!color || sinTildes(color) === 'rotativo');
       return {
         id: String(e.id).trim(), nombre: String(e.nombre || e.id).trim(), precio: Number(e.precio) || 0,
-        minutos: Number(e.minutos) || 0, color: rot ? '' : color, rot,
+        minutos: Number(e.minutos) || 0, color: rot || sin ? '' : color, rot, sinPulsera: sin,
         gratis: sinTildes(e.gratis) === 'si', nota: String(e.nota || '').trim()
       };
     });
