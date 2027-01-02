@@ -1129,6 +1129,30 @@ function limpiar(o) {
   return c;
 }
 
+/** Ejecutar UNA VEZ desde el editor: deja en 0 las pulseras de estos lugares desde hoy ("Stock al abrir" = 0).
+ *  Después se ingresan con "Llegó mercadería". No borra nada: lo anterior queda en el historial. */
+function pulserasEnCero() {
+  const LUGARES = ['Pucón', 'Licán Ray', 'Juegos Licán Ray'];
+  const fecha = ahora().slice(0, 10), sedes = leerSedes(), inv = leer('Inventario');
+  const sh = SpreadsheetApp.getActive().getSheetByName('Inventario');
+  const hechos = [];
+  LUGARES.forEach(nombre => {
+    const sede = sedes.filter(x => mismaSede(x, nombre))[0];
+    if (!sede) return;
+    const colores = leerConfig(sede, sedes).pulseras.slice();
+    inv.filter(m => mismaSede(m.sede, sede) && String(m.producto).indexOf('pulsera:') === 0)
+      .forEach(m => { const c = String(m.producto).slice(8); if (colores.indexOf(c) < 0) colores.push(c); });
+    colores.forEach(c => {
+      escribirFila(sh, HOJAS.Inventario, Math.max(sh.getLastRow(), 1) + 1, {
+        id: Utilities.getUuid(), fecha, producto: 'pulsera:' + c, tipo: 'inicial', cantidad: 0,
+        nota: 'Pulseras en cero para ingresarlas de nuevo', estado: 'ok', creadoPor: 'Sistema', creadoEn: ahora(), sede
+      });
+    });
+    hechos.push(sede + ' (' + colores.length + ' colores)');
+  });
+  SpreadsheetApp.getActive().toast('Pulseras en cero desde el ' + fecha + ': ' + hechos.join(', '), 'Inventario', 15);
+}
+
 function ahora() {
   return Utilities.formatDate(new Date(), Session.getScriptTimeZone(), 'yyyy-MM-dd HH:mm:ss');
 }

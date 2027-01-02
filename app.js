@@ -7,7 +7,7 @@
 
 const API_URL = ((window.APP_CONFIG || {}).API_URL || '').trim();
 // Servidor rápido (Cloudflare). Si no responde, la app habla directo con la planilla como antes.
-const SERVIDOR_URL_DEF = '';
+const SERVIDOR_URL_DEF = 'https://caja-parque.guinasaa1.workers.dev/';
 const SERVIDOR_URL = ((window.APP_CONFIG || {}).SERVIDOR_URL || SERVIDOR_URL_DEF || '').trim();
 // Modo de prueba: se abre con ?demo=1 en la dirección. Trae días inventados y no toca la planilla real.
 const PRUEBA = /[?&]demo=1(&|$)/.test(location.search);
@@ -351,6 +351,8 @@ async function api(action, payload, espera) {
   if (SERVIDOR_URL) {
     try { j = await llamar(SERVIDOR_URL, body, action === 'sync' ? 12000 : Math.min(espera || 30000, 45000)); }
     catch (e) { j = null; }   // el servidor rápido no respondió: se intenta directo con la planilla
+    // Si el servidor no pudo hablar con Google (y no es un error de la app, como un PIN), se intenta directo
+    if (j && !j.ok && /Google|APPS_SCRIPT_URL|inesperado/i.test(String(j.error || ''))) j = null;
   }
   if (!j) j = await llamar(API_URL, body, espera || 25000);
   if (!j.ok) throw new Error(j.error || 'Error del servidor');
